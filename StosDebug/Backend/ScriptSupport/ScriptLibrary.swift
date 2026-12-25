@@ -46,17 +46,17 @@ nonisolated enum ScriptLibraryError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .invalidFileName(let name):
-            return "\"\(name)\" is not a valid .js file name."
+            return L10n.format("\"%@\" is not a valid .js file name.", name)
         case .notFound(let name):
-            return "Script \(name) was not found."
+            return L10n.format("Script %@ was not found.", name)
         case .readOnlyBuiltIn(let name):
-            return "\(name) is a built-in script and cannot be modified. Duplicate it first."
+            return L10n.format("%@ is a built-in script and cannot be modified. Duplicate it first.", name)
         case .alreadyExists(let name):
-            return "A script named \(name) already exists."
+            return L10n.format("A script named %@ already exists.", name)
         case .copyFailed(let reason):
-            return "Could not import the script: \(reason)"
+            return L10n.format("Could not import the script: %@", reason)
         case .writeFailed(let reason):
-            return "Could not save the script: \(reason)"
+            return L10n.format("Could not save the script: %@", reason)
         }
     }
 }

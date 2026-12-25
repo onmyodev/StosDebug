@@ -21,6 +21,7 @@ fileprivate struct ScriptAlertInfo: Identifiable {
 
 struct ScriptsView: View {
     @State private var scripts: [ScriptItem] = []
+    @ObservedObject private var languageManager = LanguageManager.shared
     @State private var showImporter = false
     @State private var showNewScriptAlert = false
     @State private var newScriptName = ""
@@ -127,7 +128,7 @@ struct ScriptsView: View {
                     Text("Built-ins are read-only. Open one and tap Duplicate to make an editable copy. They are copied from the app bundle into Documents/scripts on first launch.")
                 }
             }
-            .navigationTitle("Scripts")
+            .navigationTitle(L10n.string("Scripts"))
             .toolbar {
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     Button {
@@ -152,27 +153,27 @@ struct ScriptsView: View {
             ) { result in
                 handleImport(result)
             }
-            .alert("New Script", isPresented: $showNewScriptAlert) {
+            .alert(L10n.string("New Script"), isPresented: $showNewScriptAlert) {
                 TextField("filename.js", text: $newScriptName)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled(true)
-                Button("Create") { createScript() }
-                Button("Cancel", role: .cancel) { newScriptName = "" }
+                Button(L10n.string("Create")) { createScript() }
+                Button(L10n.string("Cancel"), role: .cancel) { newScriptName = "" }
             } message: {
-                Text("Creates an empty .js file in My Scripts.")
+                Text(L10n.string("Creates an empty .js file in My Scripts."))
             }
             .alert(
-                "Delete Script?",
+                L10n.string("Delete Script?"),
                 isPresented: Binding(
                     get: { pendingDelete != nil },
                     set: { if !$0 { pendingDelete = nil } }
                 ),
                 presenting: pendingDelete
             ) { script in
-                Button("Delete", role: .destructive) { delete(script) }
-                Button("Cancel", role: .cancel) { pendingDelete = nil }
+                Button(L10n.string("Delete"), role: .destructive) { delete(script) }
+                Button(L10n.string("Cancel"), role: .cancel) { pendingDelete = nil }
             } message: { script in
-                Text("Delete \(script.fileName)? Apps assigned to it will go back to automatic selection.")
+                Text(L10n.format("Delete %@? Apps assigned to it will go back to automatic selection.", script.fileName))
             }
             .alert(item: $alertInfo) { info in
                 Alert(
@@ -193,7 +194,7 @@ struct ScriptsView: View {
             Label(script.fileName, systemImage: script.isBuiltIn ? "doc.text" : "doc.text.fill")
             Spacer()
             if assignedCount > 0 {
-                Text("\(assignedCount) assigned")
+                Text(L10n.format("%@ assigned", String(assignedCount)))
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }
@@ -209,7 +210,7 @@ struct ScriptsView: View {
     private func handleImport(_ result: Result<[URL], Error>) {
         switch result {
         case .failure(let error):
-            alertInfo = ScriptAlertInfo(title: "Import Failed", message: error.localizedDescription)
+            alertInfo = ScriptAlertInfo(title: L10n.string("Import Failed"), message: error.localizedDescription)
         case .success(let urls):
             var imported: [String] = []
             var failures: [String] = []
@@ -224,15 +225,15 @@ struct ScriptsView: View {
             reload()
             if failures.isEmpty {
                 alertInfo = ScriptAlertInfo(
-                    title: imported.count == 1 ? "Script Imported" : "Scripts Imported",
+                    title: imported.count == 1 ? L10n.string("Script Imported") : L10n.string("Scripts Imported"),
                     message: imported.joined(separator: "\n")
                 )
             } else {
                 var message = failures.joined(separator: "\n")
                 if !imported.isEmpty {
-                    message = "Imported: \(imported.joined(separator: ", "))\n\n" + message
+                    message = L10n.format("Imported: %@", imported.joined(separator: ", ")) + "\n\n" + message
                 }
-                alertInfo = ScriptAlertInfo(title: "Import Finished with Errors", message: message)
+                alertInfo = ScriptAlertInfo(title: L10n.string("Import Finished with Errors"), message: message)
             }
         }
     }
@@ -246,9 +247,9 @@ struct ScriptsView: View {
             let item = try ScriptLibrary.createScript(named: candidate)
             newScriptName = ""
             reload()
-            alertInfo = ScriptAlertInfo(title: "Created", message: "\(item.fileName) was created in My Scripts.")
+            alertInfo = ScriptAlertInfo(title: L10n.string("Created"), message: L10n.format("%@ was created in My Scripts.", item.fileName))
         } catch {
-            alertInfo = ScriptAlertInfo(title: "Could Not Create Script", message: error.localizedDescription)
+            alertInfo = ScriptAlertInfo(title: L10n.string("Could Not Create Script"), message: error.localizedDescription)
         }
     }
 
@@ -259,7 +260,7 @@ struct ScriptsView: View {
             reload()
         } catch {
             pendingDelete = nil
-            alertInfo = ScriptAlertInfo(title: "Could Not Delete Script", message: error.localizedDescription)
+            alertInfo = ScriptAlertInfo(title: L10n.string("Could Not Delete Script"), message: error.localizedDescription)
         }
     }
 
@@ -267,9 +268,9 @@ struct ScriptsView: View {
         do {
             let copy = try ScriptLibrary.duplicateScript(named: script.fileName)
             reload()
-            alertInfo = ScriptAlertInfo(title: "Duplicated", message: "Created \(copy.fileName) in My Scripts.")
+            alertInfo = ScriptAlertInfo(title: L10n.string("Duplicated"), message: L10n.format("Created %@ in My Scripts.", copy.fileName))
         } catch {
-            alertInfo = ScriptAlertInfo(title: "Could Not Duplicate Script", message: error.localizedDescription)
+            alertInfo = ScriptAlertInfo(title: L10n.string("Could Not Duplicate Script"), message: error.localizedDescription)
         }
     }
 }
@@ -279,6 +280,7 @@ struct ScriptsView: View {
 struct ScriptEditorView: View {
     let item: ScriptItem
 
+    @ObservedObject private var languageManager = LanguageManager.shared
     @State private var text: String = ""
     @State private var loaded = false
     @State private var alertInfo: ScriptAlertInfo?
@@ -339,9 +341,9 @@ struct ScriptEditorView: View {
     private func save() {
         do {
             try ScriptLibrary.writeText(text, fileName: item.fileName)
-            alertInfo = ScriptAlertInfo(title: "Saved", message: item.fileName)
+            alertInfo = ScriptAlertInfo(title: L10n.string("Saved"), message: item.fileName)
         } catch {
-            alertInfo = ScriptAlertInfo(title: "Could Not Save Script", message: error.localizedDescription)
+            alertInfo = ScriptAlertInfo(title: L10n.string("Could Not Save Script"), message: error.localizedDescription)
         }
     }
 
@@ -349,11 +351,11 @@ struct ScriptEditorView: View {
         do {
             let copy = try ScriptLibrary.duplicateScript(named: item.fileName)
             alertInfo = ScriptAlertInfo(
-                title: "Duplicated",
-                message: "Created \(copy.fileName) in My Scripts. You can edit it from the Scripts tab."
+                title: L10n.string("Duplicated"),
+                message: L10n.format("Created %@ in My Scripts. You can edit it from the Scripts tab.", copy.fileName)
             )
         } catch {
-            alertInfo = ScriptAlertInfo(title: "Could Not Duplicate Script", message: error.localizedDescription)
+            alertInfo = ScriptAlertInfo(title: L10n.string("Could Not Duplicate Script"), message: error.localizedDescription)
         }
     }
 }
@@ -364,6 +366,7 @@ struct ScriptPickerView: View {
     let app: SideApp
 
     @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var languageManager = LanguageManager.shared
     @State private var scripts: [ScriptItem] = []
     @State private var selected: String?
 
@@ -382,7 +385,7 @@ struct ScriptPickerView: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("Automatic")
                                     .foregroundStyle(.primary)
-                                Text("Uses \(automaticName) for \(app.name)")
+                                Text(L10n.format("Uses %@ for %@", automaticName, app.name))
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             }
@@ -408,7 +411,7 @@ struct ScriptPickerView: View {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(script.fileName)
                                         .foregroundStyle(.primary)
-                                    Text(script.isBuiltIn ? "Built-in" : "Custom")
+                                    Text(script.isBuiltIn ? L10n.string("Built-in") : L10n.string("Custom"))
                                         .font(.caption2)
                                         .foregroundStyle(.secondary)
                                 }

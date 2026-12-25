@@ -44,18 +44,18 @@ nonisolated enum DirectLockdownTunnelError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .noSourceCandidates:
-            return "No Wi-Fi or Personal Hotspot IPv4 address is available. A VPN-free direct connection needs one of those addresses (pure cellular and Airplane Mode are not enough)."
+            return L10n.string("No Wi-Fi or Personal Hotspot IPv4 address is available. A VPN-free direct connection needs one of those addresses (pure cellular and Airplane Mode are not enough).")
         case .invalidPairingRecord(let reason):
-            return "The classic lockdown pairing record could not be used: \(reason)"
+            return L10n.format("The classic lockdown pairing record could not be used: %@", reason)
         case .malformedServiceResponse(let stage):
-            return "The device returned an incomplete response during \(stage)."
+            return L10n.format("The device returned an incomplete response during %@.", stage)
         case .ffi(let stage, let code, let subCode, let message):
-            var text = "\(stage) failed (code \(code)"
-            if subCode != 0 { text += ", sub-code \(subCode)" }
-            text += "): \(message)"
-            return text
+            if subCode != 0 {
+                return L10n.format("%@ failed (code %@, sub-code %@): %@", stage, String(code), String(subCode), message)
+            }
+            return L10n.format("%@ failed (code %@): %@", stage, String(code), message)
         case .socket(let candidate, let port, let underlying):
-            return "Could not open port \(port) from \(candidate.interfaceName) (\(candidate.ipv4)): \(underlying.localizedDescription)"
+            return L10n.format("Could not open port %@ from %@ (%@): %@", String(port), candidate.interfaceName, candidate.ipv4, underlying.localizedDescription)
         }
     }
 
@@ -112,7 +112,7 @@ nonisolated enum DirectLockdownTunnelFactory {
             throw consume(parseError, stage: "read lockdown pairing record")
         }
         guard let pairRecord = pairingFile else {
-            throw DirectLockdownTunnelError.invalidPairingRecord("the file produced no pairing record handle")
+            throw DirectLockdownTunnelError.invalidPairingRecord(L10n.string("the file produced no pairing record handle"))
         }
         defer { idevice_pairing_file_free(pairRecord) }
 
@@ -179,7 +179,7 @@ nonisolated enum DirectLockdownTunnelFactory {
                 throw consume(error, stage: "idevice_from_fd(\(label))")
             }
             guard let device else {
-                throw DirectLockdownTunnelError.invalidPairingRecord("idevice_from_fd returned no handle for \(label)")
+                throw DirectLockdownTunnelError.invalidPairingRecord(L10n.format("idevice_from_fd returned no handle for %@", label))
             }
             return device
         }

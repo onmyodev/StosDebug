@@ -44,7 +44,7 @@ class FileImporterManager: NSObject, ObservableObject, UIDocumentPickerDelegate 
             let error = NSError(
                 domain: "FileImporterManager",
                 code: 1,
-                userInfo: [NSLocalizedDescriptionKey: "Unable to find presenting view controller."]
+                userInfo: [NSLocalizedDescriptionKey: L10n.string("Unable to find presenting view controller.")]
             )
             currentCompletion?(.failure(error))
             return
@@ -113,7 +113,7 @@ class FileImporterManager: NSObject, ObservableObject, UIDocumentPickerDelegate 
         let error = NSError(
             domain: "FileImporterManager",
             code: 2,
-            userInfo: [NSLocalizedDescriptionKey: "User cancelled the document picker."]
+            userInfo: [NSLocalizedDescriptionKey: L10n.string("User cancelled the document picker.")]
         )
         currentCompletion?(.failure(error))
         cleanup()
@@ -129,7 +129,7 @@ extension FileImporterManager {
                 if let firstURL = urls.first {
                     completion(.success(firstURL))
                 } else {
-                    completion(.failure(NSError(domain: "FileImporterManager", code: 3, userInfo: [NSLocalizedDescriptionKey: "No file selected."])))
+                    completion(.failure(NSError(domain: "FileImporterManager", code: 3, userInfo: [NSLocalizedDescriptionKey: L10n.string("No file selected.")])))
                 }
             case .failure(let error):
                 completion(.failure(error))

@@ -116,8 +116,10 @@ public extension ProcessInfo {
     /// visible instead of silent.
     var txmStatusText: String {
         if isTXMOverridden {
-            return alhasTXM ? "TXM (Always Runs Scripts)" : "Non-TXM (Always Runs Scripts)"
+            return alhasTXM
+                ? L10n.string("TXM (Always Runs Scripts)")
+                : L10n.string("Non-TXM (Always Runs Scripts)")
         }
-        return alhasTXM ? "TXM" : "Non-TXM"
+        return alhasTXM ? L10n.string("TXM") : L10n.string("Non-TXM")
     }
 }

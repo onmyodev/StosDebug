@@ -14,22 +14,24 @@ import CoreLocation
 struct ContentView: View {
     @State var showingScript: Bool = false
     @StateObject var deviceManager: DeviceManager = .shared
+    @StateObject var languageManager = LanguageManager.shared
     
     var body: some View {
         TabView {
-            Tab("Apps", systemImage: "square.stack.3d.up") {
+            Tab(L10n.string("Apps"), systemImage: "square.stack.3d.up") {
                 AppView(showingScript: $showingScript, isMounted: $deviceManager.isMounted)
             }
             
-            Tab("Scripts", systemImage: "doc.text") {
+            Tab(L10n.string("Scripts"), systemImage: "doc.text") {
                 ScriptsView()
             }
     
-            Tab("Settings", systemImage: "gear") {
+            Tab(L10n.string("Settings"), systemImage: "gear") {
                 SettingsView(deviceManager: deviceManager)
             }
     
         }
+        .environment(\.locale, languageManager.locale)
         .onOpenURL { url in
             switch url.host {
             case "enableJIT":
@@ -108,6 +110,7 @@ struct AppView: View {
     @State private var isLoadingApps: Bool = false
     @State private var scriptAssignments: [String: String] = ScriptLibrary.assignmentMap()
     @State private var scriptPickerApp: SideApp?
+    @ObservedObject private var languageManager = LanguageManager.shared
     
     let locationDelegate = LocationDelegate()
     let deviceManager = DeviceManager.shared
@@ -215,7 +218,7 @@ struct AppView: View {
                         do {
                             try FileManager.default.copyItem(at: url, to: pairingURL)
                         } catch {
-                            Alert.showSyncAlert(title: "Failed to copy pairing file", message: error.localizedDescription) { _ in }
+                            Alert.showSyncAlert(title: L10n.string("Failed to copy pairing file"), message: error.localizedDescription) { _ in }
                         }
                         
                     
@@ -257,7 +260,7 @@ struct AppView: View {
     
     private func enableJIT(for app: SideApp) {
         if deviceManager.isMounted != .success {
-            Alert.showSyncAlert(title: "DDI is not mounted", message: "Please go into settings and mount the Developer Disk Image.", actions: []) { _ in }
+            Alert.showSyncAlert(title: L10n.string("DDI is not mounted"), message: L10n.string("Please go into settings and mount the Developer Disk Image."), actions: []) { _ in }
             return
         }
         
@@ -284,18 +287,32 @@ struct SettingsView: View {
     @AppStorage("alwaysRunScripts") var alwaysRunScripts = false
     @AppStorage("preferLocalDevVPN") var preferLocalDevVPN = false
     @ObservedObject var deviceManager: DeviceManager
+    @ObservedObject private var languageManager = LanguageManager.shared
     private var pairingURL: URL { deviceManager.pairingFileURL }
+    private var hasPairingFile: Bool { FileManager.default.fileExists(atPath: pairingURL.path) }
     
     private var pairingFileSummary: String? {
         let url = deviceManager.pairingFileURL
         guard FileManager.default.fileExists(atPath: url.path) else { return nil }
-        return (try? PairingRecord.load(from: url))?.formatSummary ?? "Unrecognized pairing file"
+        return (try? PairingRecord.load(from: url))?.formatSummary ?? L10n.string("Unrecognized pairing file")
     }
     
     var body: some View {
         List {
             Section {
-                Button("\(FileManager.default.fileExists(atPath: pairingURL.path) ? "Replace" : "Import") Pairing File") {
+                Picker("Language", selection: $languageManager.language) {
+                    ForEach(AppLanguage.allCases) { language in
+                        Text(language.displayName).tag(language)
+                    }
+                }
+            } header: {
+                Text("Language")
+            } footer: {
+                Text("Changes apply immediately. System-provided pickers such as the Files browser follow the device language.")
+            }
+            
+            Section {
+                Button(hasPairingFile ? L10n.string("Replace Pairing File") : L10n.string("Import Pairing File")) {
                     FileImporterManager.shared.importFiles(types: [.item], allowMultiple: false) { result in
                         switch result {
                         case .success(let urls):
@@ -311,14 +328,14 @@ struct SettingsView: View {
                             do {
                                 try FileManager.default.copyItem(at: url, to: pairingURL)
                             } catch {
-                                Alert.showSyncAlert(title: "Failed to copy pairing file", message: error.localizedDescription) { _ in }
+                                Alert.showSyncAlert(title: L10n.string("Failed to copy pairing file"), message: error.localizedDescription) { _ in }
                             }
                             
                             Task.detached(priority: .userInitiated) {
                                 do {
                                     try await deviceManager.setupTunnel()
                                 } catch {
-                                    _ = await Alert.showAlert(title: "Failed to start tunnel", message: error.localizedDescription)
+                                    _ = await Alert.showAlert(title: L10n.string("Failed to start tunnel"), message: error.localizedDescription)
                                 }
                             }
 
@@ -328,12 +345,12 @@ struct SettingsView: View {
                     }
                 }
                 
-                Button("\(deviceManager.adapter == nil ? "Start" : "Restart") Tunnel") {
+                Button(deviceManager.adapter == nil ? L10n.string("Start Tunnel") : L10n.string("Restart Tunnel")) {
                     Task.detached(priority: .userInitiated) {
                         do {
                             try await deviceManager.setupTunnel()
                         } catch {
-                            _ = await Alert.showAlert(title: "Failed to start tunnel", message: error.localizedDescription)
+                            _ = await Alert.showAlert(title: L10n.string("Failed to start tunnel"), message: error.localizedDescription)
                         }
                     }
                 }
@@ -349,7 +366,7 @@ struct SettingsView: View {
                             Spacer()
                             
                             Button {
-                                Alert.showSyncAlert(title: "DDI failed to mount", message:  deviceManager.isMounted.failureReason ?? "Unknown error", hasCancel: false) { _ in}
+                                Alert.showSyncAlert(title: L10n.string("DDI failed to mount"), message: deviceManager.isMounted.failureReason ?? L10n.string("Unknown error"), hasCancel: false) { _ in}
                             } label: {
                                 Image(systemName: "questionmark.circle")
                             }
@@ -367,7 +384,7 @@ struct SettingsView: View {
                         Spacer()
                         
                         Button {
-                            Alert.showSyncAlert(title: "DDI is already mounted", message: "The Developer Disk Image is already mounted.", hasCancel: false) { _ in}
+                            Alert.showSyncAlert(title: L10n.string("DDI is already mounted"), message: L10n.string("The Developer Disk Image is already mounted."), hasCancel: false) { _ in}
                         } label: {
                             Image(systemName: "questionmark.circle")
                         }
@@ -375,7 +392,15 @@ struct SettingsView: View {
                 }
                 
             } footer: {
-                Text("\(UIDevice.modelName) [\(ProcessInfo.processInfo.hardwareIdentifier)] | iOS \(UIDevice.current.systemVersion) | \(ProcessInfo.processInfo.txmStatusText) | \(deviceManager.connectionStatusText) | \(deviceManager.mountStatusText)")
+                Text(L10n.format(
+                    "%@ [%@] | iOS %@ | %@ | %@ | %@",
+                    UIDevice.modelName,
+                    ProcessInfo.processInfo.hardwareIdentifier,
+                    UIDevice.current.systemVersion,
+                    ProcessInfo.processInfo.txmStatusText,
+                    deviceManager.connectionStatusText,
+                    deviceManager.mountStatusText
+                ))
             }
             
             Section {
@@ -420,11 +445,11 @@ struct SettingsView: View {
 private extension DeviceManager {
     var mountStatusText: String {
         switch isMounted {
-        case .none:      return "Unknown"
-        case .loading:   return "Checking..."
-        case .success:   return "Mounted"
-        case .notMounted: return "Not Mounted"
-        case .failure(let issue): return "Error: \(issue)"
+        case .none:      return L10n.string("Unknown")
+        case .loading:   return L10n.string("Checking...")
+        case .success:   return L10n.string("Mounted")
+        case .notMounted: return L10n.string("Not Mounted")
+        case .failure(let issue): return L10n.format("Error: %@", issue)
         }
     }
 }
@@ -467,6 +492,7 @@ struct LogsView: View {
     @State var logs: [String] = []
     @State var showScriptExport: Bool = false
     @State private var logsHash: Int = 0
+    @ObservedObject private var languageManager = LanguageManager.shared
     let deviceManager = DeviceManager.shared
     @State var timer: Timer?
     var body: some View {
@@ -494,7 +520,7 @@ struct LogsView: View {
                     }
                 }
             }
-            .navigationTitle(DeviceManager.shared.jsViewModel?.scriptName ?? "Missing Script ViewModel")
+            .navigationTitle(DeviceManager.shared.jsViewModel?.scriptName ?? L10n.string("Missing Script ViewModel"))
             .onAppear() {
                 logs = DeviceManager.shared.jsViewModel?.logs ?? []
                 timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { _ in
@@ -522,6 +548,7 @@ struct LogsView: View {
 struct AppListRow: View {
     let app: SideApp
     var assignedScriptName: String? = nil
+    @ObservedObject private var languageManager = LanguageManager.shared
 
 
     var body: some View {
@@ -550,13 +577,13 @@ struct AppListRow: View {
                 .font(.caption2)
                 
                 if let assignedScriptName {
-                    Label("Script: \(assignedScriptName)", systemImage: "doc.text.fill")
+                    Label(L10n.format("Script: %@", assignedScriptName), systemImage: "doc.text.fill")
                         .font(.caption2)
                         .foregroundStyle(.tint)
                         .lineLimit(1)
                         .truncationMode(.middle)
                 } else {
-                    Label("Auto: \(Scripts.getScriptFromName(app.name).name)", systemImage: "wand.and.stars")
+                    Label(L10n.format("Auto: %@", Scripts.getScriptFromName(app.name).name), systemImage: "wand.and.stars")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)

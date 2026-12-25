@@ -33,7 +33,7 @@ nonisolated struct DirectSourceCandidate: Equatable, CustomStringConvertible {
     var isHotspotBridge: Bool { interfaceName.hasPrefix("bridge") }
 
     var description: String {
-        "\(interfaceName) (\(ipv4))\(isHotspotBridge ? " [hotspot]" : "")"
+        "\(interfaceName) (\(ipv4))"
     }
 }
 
@@ -47,21 +47,21 @@ nonisolated enum DirectSocketError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .socketFailed(let code):
-            return "socket(AF_INET6) failed: \(Self.describe(code))"
+            return L10n.format("socket(AF_INET6) failed: %@", Self.describe(code))
         case .optionFailed(let name, let code):
-            return "setsockopt(\(name)) failed: \(Self.describe(code))"
+            return L10n.format("setsockopt(%@) failed: %@", name, Self.describe(code))
         case .invalidAddress(let address):
-            return "could not parse IPv4-mapped IPv6 address \(address)"
+            return L10n.format("could not parse IPv4-mapped IPv6 address %@", address)
         case .connectFailed(let code):
-            return "connect failed: \(Self.describe(code))"
+            return L10n.format("connect failed: %@", Self.describe(code))
         case .timedOut:
-            return "connection timed out"
+            return L10n.string("connection timed out")
         }
     }
 
     private static func describe(_ code: Int32) -> String {
-        let message = strerror(code).map { String(cString: $0) } ?? "unknown error"
-        return "\(message) (errno \(code))"
+        let message = strerror(code).map { String(cString: $0) } ?? L10n.string("unknown error")
+        return L10n.format("%@ (errno %@)", message, String(code))
     }
 }
 

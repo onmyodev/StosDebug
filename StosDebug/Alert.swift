@@ -26,7 +26,7 @@ extension Alert {
     static func showSyncAlert(
         title: String?,
         message: String?,
-        actions: [String] = ["OK"],
+        actions: [String] = [L10n.string("OK")],
         hasCancel: Bool = true,
         alertHandler: @escaping (String) -> Void
     ) -> UIAlertController? {
@@ -44,8 +44,8 @@ extension Alert {
         }
         
         if hasCancel {
-            alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in
-                alertHandler("Cancel")
+            alert.addAction(UIAlertAction(title: L10n.string("Cancel"), style: .cancel) { _ in
+                alertHandler(L10n.string("Cancel"))
             })
         }
         
@@ -61,7 +61,7 @@ extension Alert {
         title: String?,
         message: String?,
         default defaultText: String?,
-        action: String = "OK",
+        action: String = L10n.string("OK"),
     ) async -> String? {
         await withCheckedContinuation { continuation in
             guard let presenter = topViewController() else {
@@ -80,7 +80,7 @@ extension Alert {
                 continuation.resume(returning: answer.text)
             })
             
-            alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in
+            alert.addAction(UIAlertAction(title: L10n.string("Cancel"), style: .cancel) { _ in
                 continuation.resume(returning: defaultText)
             })
             
@@ -92,7 +92,7 @@ extension Alert {
     static func showAlert(
         title: String?,
         message: String?,
-        actions: [String] = ["OK"],
+        actions: [String] = [L10n.string("OK")],
         hasCancel: Bool = true
     ) async -> String {
         
@@ -111,8 +111,8 @@ extension Alert {
             }
             
             if hasCancel {
-                alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in
-                    continuation.resume(returning: "Cancel")
+                alert.addAction(UIAlertAction(title: L10n.string("Cancel"), style: .cancel) { _ in
+                    continuation.resume(returning: L10n.string("Cancel"))
                 })
             }
             

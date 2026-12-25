@@ -36,11 +36,11 @@ class RunJSViewModel {
         
         let sendCommandFunction: @convention(block) (String?) -> String? = { commandStr in
             guard let commandStr else {
-                self.context?.exception = JSValue(object: "Command should not be nil.", in: self.context!)
+                self.context?.exception = JSValue(object: L10n.string("Command should not be nil."), in: self.context!)
                 return ""
             }
             if self.executionInterrupted {
-                self.context?.exception = JSValue(object: "Script execution is interrupted by StikDebug.", in: self.context!)
+                self.context?.exception = JSValue(object: L10n.string("Script execution is interrupted by StikDebug."), in: self.context!)
                 return ""
             }
             
@@ -74,8 +74,8 @@ class RunJSViewModel {
             if let exception = self.context?.exception {
                 self.logs.append(exception.debugDescription)
             }
-            self.logs.append("Script Execution Completed")
-            self.logs.append("You are safe to close the PIP Window.")
+            self.logs.append(L10n.string("Script Execution Completed"))
+            self.logs.append(L10n.string("You are safe to close the PIP Window."))
         }
     }
     
@@ -131,7 +131,7 @@ class RunJSViewModel {
         if let messagePointer = error.pointee.message {
             return "[\(error.pointee.code)] \(String(cString: messagePointer))"
         }
-        return "[\(error.pointee.code)] Unknown error"
+        return L10n.format("[%@] Unknown error", String(error.pointee.code))
     }
     
     private func raiseException(_ message: String) {

@@ -96,7 +96,7 @@ final class DeviceManager: ObservableObject {
     
     /// Human-readable description of the current transport for Settings.
     var connectionStatusText: String {
-        guard let connectionRoute else { return "Not connected" }
+        guard let connectionRoute else { return L10n.string("Not connected") }
         return connectionDetail.isEmpty
             ? connectionRoute.displayName
             : "\(connectionRoute.displayName) — \(connectionDetail)"
@@ -145,20 +145,20 @@ final class DeviceManager: ObservableObject {
         }
         
         guard fileManager.fileExists(atPath: pairingFileURL.path) else {
-            throw "No pairing file found. Import a pairing file in Settings first."
+            throw L10n.string("No pairing file found. Import a pairing file in Settings first.")
         }
         
         let record: PairingRecord
         do {
             record = try PairingRecord.load(from: pairingFileURL)
         } catch {
-            throw "Pairing file error: \(error.localizedDescription)"
+            throw L10n.format("Pairing file error: %@", error.localizedDescription)
         }
         ConnectionLog.log("Pairing file \(pairingFileURL.lastPathComponent): \(record.formatSummary)")
         
         let order = routeOrder(for: record)
         guard !order.isEmpty else {
-            throw "Unrecognized pairing file: \(pairingFileURL.lastPathComponent)."
+            throw L10n.format("Unrecognized pairing file: %@.", pairingFileURL.lastPathComponent)
         }
         
         // A direct reconnect reuses the live heartbeat: iOS keeps one
@@ -177,7 +177,7 @@ final class DeviceManager: ObservableObject {
                 switch format {
                 case .lockdown:
                     guard let data = record.data(for: .lockdown) else {
-                        throw "Could not prepare the classic lockdown pairing record."
+                        throw L10n.string("Could not prepare the classic lockdown pairing record.")
                     }
                     let tunnel = try await Task.detached(priority: .userInitiated) {
                         try DirectLockdownTunnelFactory.connect(
@@ -194,7 +194,7 @@ final class DeviceManager: ObservableObject {
                     )
                 case .remotePairing:
                     guard let data = record.data(for: .remotePairing) else {
-                        throw "Could not prepare the Remote Pairing record."
+                        throw L10n.string("Could not prepare the Remote Pairing record.")
                     }
                     let (newAdapter, newHandshake) = try await connectRemotePairingTunnel(pairingData: data)
                     installTunnel(
@@ -241,12 +241,12 @@ final class DeviceManager: ObservableObject {
         }
         if let parseError {
             let code = parseError.pointee.code
-            let message = parseError.pointee.message.map { String(cString: $0) } ?? "unknown error"
+            let message = parseError.pointee.message.map { String(cString: $0) } ?? L10n.string("unknown error")
             idevice_error_free(parseError)
-            throw "Remote Pairing pairing record read failed (\(code)): \(message)"
+            throw L10n.format("Remote Pairing pairing record read failed (%@): %@", String(code), message)
         }
         guard let rpPairing = pairingHandle else {
-            throw "Remote Pairing pairing record could not be read."
+            throw L10n.string("Remote Pairing pairing record could not be read.")
         }
         defer { rp_pairing_file_free(rpPairing) }
         
@@ -257,7 +257,7 @@ final class DeviceManager: ObservableObject {
             address.sin_family = sa_family_t(AF_INET)
             address.sin_port = CFSwapInt16HostToBig(49152)
             guard inet_pton(AF_INET, "10.7.0.1", &address.sin_addr) == 1 else {
-                throw "Invalid LocalDevVPN peer address."
+                throw L10n.string("Invalid LocalDevVPN peer address.")
             }
             
             var newAdapter: AdapterHandle?
@@ -278,12 +278,12 @@ final class DeviceManager: ObservableObject {
             }
             if let result {
                 let code = result.pointee.code
-                let message = result.pointee.message.map { String(cString: $0) } ?? "unknown error"
+                let message = result.pointee.message.map { String(cString: $0) } ?? L10n.string("unknown error")
                 idevice_error_free(result)
-                throw "Tunnel creation failed (\(code)): \(message)"
+                throw L10n.format("Tunnel creation failed (%@): %@", String(code), message)
             }
             guard let newAdapter, let newHandshake else {
-                throw "Tunnel creation returned no adapter."
+                throw L10n.string("Tunnel creation returned no adapter.")
             }
             return (newAdapter, newHandshake)
         }.value
@@ -320,21 +320,21 @@ final class DeviceManager: ObservableObject {
         failures: [(format: PairingRecordFormat, error: Error)],
         record: PairingRecord
     ) -> String {
-        var lines = ["Unable to connect to this device:"]
+        var lines = [L10n.string("Unable to connect to this device:")]
         for failure in failures {
-            lines.append("• \(failure.format.displayName): \(failure.error.localizedDescription)")
+            lines.append(L10n.format("• %@: %@", failure.format.displayName, failure.error.localizedDescription))
         }
         if !record.supportsDirectNoVPN {
-            lines.append("This pairing file only contains Remote Pairing credentials. A VPN-free direct connection needs a classic lockdown pairing record (for example idevice_pair's Lockdown export, jitterbugpair, or a combined pairing file).")
+            lines.append(L10n.string("This pairing file only contains Remote Pairing credentials. A VPN-free direct connection needs a classic lockdown pairing record (for example idevice_pair's Lockdown export, jitterbugpair, or a combined pairing file)."))
         }
         if failures.contains(where: { failure in
             failure.format == .lockdown
                 && (failure.error as? DirectLockdownTunnelError)?.isNoSourceCandidates == true
         }) {
-            lines.append("Connect to Wi-Fi or enable Personal Hotspot, then try again.")
+            lines.append(L10n.string("Connect to Wi-Fi or enable Personal Hotspot, then try again."))
         }
         if record.supportsRemotePairing && failures.contains(where: { $0.format == .remotePairing }) {
-            lines.append("For the LocalDevVPN fallback, make sure LocalDevVPN is connected.")
+            lines.append(L10n.string("For the LocalDevVPN fallback, make sure LocalDevVPN is connected."))
         }
         return lines.joined(separator: "\n")
     }
@@ -439,7 +439,7 @@ final class DeviceManager: ObservableObject {
             jsViewModel = viewModel
             
             guard let scriptData = script.scriptData  else {
-                Alert.showSyncAlert(title: "Missing Script Data", message: "Unable to get the Script Data", alertHandler: { _ in })
+                Alert.showSyncAlert(title: L10n.string("Missing Script Data"), message: L10n.string("Unable to get the Script Data"), alertHandler: { _ in })
                 debug_proxy_free(debugProxy)
                 return 3
             }
@@ -549,7 +549,7 @@ final class DeviceManager: ObservableObject {
             // Prefer the display name, like StikDebug's app list, so script
             // assignments such as "Manic EMU" / "DolphiniOS" match the names
             // users see and the names in AutoScriptAssignments.
-            var appName = "Unknown"
+            var appName = L10n.string("Unknown")
             for key in ["CFBundleDisplayName", "CFBundleName"] {
                 guard let nameNode = plist_dict_get_item(app, key) else { continue }
                 var nameC: UnsafeMutablePointer<CChar>? = nil

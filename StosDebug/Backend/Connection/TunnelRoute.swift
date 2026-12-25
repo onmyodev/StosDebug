@@ -16,7 +16,7 @@ nonisolated enum TunnelRoute: Equatable {
 
     var displayName: String {
         switch self {
-        case .directNoVPN: return "Direct (No VPN)"
+        case .directNoVPN: return L10n.string("Direct (No VPN)")
         case .localDevVPN: return "LocalDevVPN"
         }
     }

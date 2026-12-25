@@ -27,7 +27,7 @@ nonisolated enum PairingRecordFormat: String, CaseIterable {
     /// Name used when explaining a connection failure to the user.
     var displayName: String {
         switch self {
-        case .lockdown: return "Direct (no VPN)"
+        case .lockdown: return L10n.string("Direct (no VPN)")
         case .remotePairing: return "LocalDevVPN"
         }
     }
@@ -41,11 +41,11 @@ nonisolated enum PairingRecordError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .unreadable(let url, let error):
-            return "Unable to read \(url.lastPathComponent): \(error.localizedDescription)"
+            return L10n.format("Unable to read %@: %@", url.lastPathComponent, error.localizedDescription)
         case .notAPlist(let url):
-            return "\(url.lastPathComponent) is not a property list pairing record."
+            return L10n.format("%@ is not a property list pairing record.", url.lastPathComponent)
         case .unrecognized(let url):
-            return "\(url.lastPathComponent) contains neither a classic lockdown record nor a Remote Pairing record. Import a pairing file created by idevice_pair, jitterbugpair or a tool that exports a combined pairing file."
+            return L10n.format("%@ contains neither a classic lockdown record nor a Remote Pairing record. Import a pairing file created by idevice_pair, jitterbugpair or a tool that exports a combined pairing file.", url.lastPathComponent)
         }
     }
 }
@@ -164,13 +164,13 @@ nonisolated struct PairingRecord {
     var formatSummary: String {
         switch (supportsDirectNoVPN, supportsRemotePairing) {
         case (true, true):
-            return "Lockdown + Remote Pairing (VPN-free ready)"
+            return L10n.string("Lockdown + Remote Pairing (VPN-free ready)")
         case (true, false):
-            return "Lockdown only (VPN-free ready)"
+            return L10n.string("Lockdown only (VPN-free ready)")
         case (false, true):
-            return "Remote Pairing only (requires LocalDevVPN)"
+            return L10n.string("Remote Pairing only (requires LocalDevVPN)")
         case (false, false):
-            return "Unrecognized pairing file"
+            return L10n.string("Unrecognized pairing file")
         }
     }
 

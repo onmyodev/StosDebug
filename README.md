@@ -134,6 +134,24 @@ StikDebug's script library:
 Automatic selection remains the default and is never removed; per-app
 assignments are an optional override.
 
+## Language
+
+Settings → **Language** offers:
+
+| Option | Behaviour |
+| --- | --- |
+| **System Default** | Follow the device's preferred language |
+| **English** | Force English UI |
+| **简体中文** | Force Simplified Chinese UI |
+
+Changing the picker applies immediately, without restarting the app. SwiftUI
+strings are translated by [Localizable.xcstrings](StosDebug/Localizable.xcstrings)
+(English source + `zh-Hans`); alert titles, errors and formatted labels go
+through `L10n` in [Localization.swift](StosDebug/Backend/Localization.swift),
+which resolves the selected language's `Localizable.strings` at runtime.
+System-provided pickers such as the Files browser still follow the device
+language, as noted in the Settings footer.
+
 ## How the VPN-free transport works
 
 Based on the socket technique published by [zhosix/ldprobe](https://github.com/zhosix/ldprobe)
