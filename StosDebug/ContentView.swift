@@ -100,9 +100,30 @@ struct TextDocument: FileDocument {
 
 // Port is 49152 from what jackson said
 
+enum AppsMode: String, CaseIterable, Identifiable {
+    case jit
+    case allApps
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .jit: return L10n.string("JIT")
+        case .allApps: return L10n.string("All Apps")
+        }
+    }
+}
+
+struct AppBadge {
+    let text: String
+    let systemImage: String
+    let tinted: Bool
+}
+
 struct AppView: View {
     @State var thread: Thread?
     @State var apps: [SideApp] = []
+    @State var allApps: [SideApp] = []
     @State var logs: [String] = []
     @Binding var showingScript: Bool
     @Binding var isMounted: DeviceError  // Updated to DeviceError
@@ -110,82 +131,104 @@ struct AppView: View {
     @State private var isLoadingApps: Bool = false
     @State private var scriptAssignments: [String: String] = ScriptLibrary.assignmentMap()
     @State private var scriptPickerApp: SideApp?
+    @State private var mode: AppsMode = .jit
+    @State private var searchText: String = ""
+    @State private var hasAttemptedStart = false
+    @AppStorage("metalHUDEnabled") private var metalHUDEnabled = false
     @ObservedObject private var languageManager = LanguageManager.shared
     
     let locationDelegate = LocationDelegate()
     let deviceManager = DeviceManager.shared
     
+    private var sourceApps: [SideApp] {
+        mode == .jit ? apps : allApps
+    }
+    
+    private var filteredApps: [SideApp] {
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return sourceApps }
+        return sourceApps.filter {
+            $0.name.localizedCaseInsensitiveContains(query)
+                || $0.bundleIdentifier.localizedCaseInsensitiveContains(query)
+        }
+    }
+    
     var body: some View {
-        VStack {
-            ScrollView {
-                LazyVStack {
-                    ForEach(apps) { app in
-                        HStack(spacing: 0) {
-                            AppListRow(app: app, assignedScriptName: scriptAssignments[app.bundleIdentifier])
-                                .padding()
-                                .contentShape(Rectangle())
-                                .onTapGesture {
-                                    enableJIT(for: app)
-                                }
-                            
-                            Menu {
-                                Button {
-                                    scriptPickerApp = app
-                                } label: {
-                                    Label("Assign Script…", systemImage: "doc.text")
-                                }
-                                
-                                if scriptAssignments[app.bundleIdentifier] != nil {
-                                    Button(role: .destructive) {
-                                        ScriptLibrary.assignScript(fileName: nil, to: app.bundleIdentifier)
-                                    } label: {
-                                        Label("Use Automatic Script", systemImage: "arrow.uturn.backward")
-                                    }
-                                }
-                            } label: {
-                                Image(systemName: "ellipsis.circle")
-                                    .font(.title3)
-                                    .frame(width: 40, height: 44)
+        NavigationStack {
+            VStack(spacing: 0) {
+                Picker(L10n.string("Apps Mode"), selection: $mode) {
+                    ForEach(AppsMode.allCases) { mode in
+                        Text(mode.title).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .padding(.horizontal)
+                .padding(.vertical, 8)
+                .accessibilityLabel(L10n.string("Apps Mode"))
+                
+                Divider()
+                
+                ScrollView {
+                    LazyVStack {
+                        ForEach(filteredApps) { app in
+                            HStack(spacing: 0) {
+                                AppListRow(app: app, badge: badge(for: app))
+                                    .padding()
                                     .contentShape(Rectangle())
+                                    .onTapGesture {
+                                        switch mode {
+                                        case .jit:
+                                            enableJIT(for: app)
+                                        case .allApps:
+                                            launchApp(for: app)
+                                        }
+                                    }
+                                
+                                if mode == .jit {
+                                    Menu {
+                                        Button {
+                                            scriptPickerApp = app
+                                        } label: {
+                                            Label("Assign Script…", systemImage: "doc.text")
+                                        }
+                                        
+                                        if scriptAssignments[app.bundleIdentifier] != nil {
+                                            Button(role: .destructive) {
+                                                ScriptLibrary.assignScript(fileName: nil, to: app.bundleIdentifier)
+                                            } label: {
+                                                Label("Use Automatic Script", systemImage: "arrow.uturn.backward")
+                                            }
+                                        }
+                                    } label: {
+                                        Image(systemName: "ellipsis.circle")
+                                            .font(.title3)
+                                            .frame(width: 40, height: 44)
+                                            .contentShape(Rectangle())
+                                    }
+                                    .padding(.trailing, 8)
+                                }
                             }
-                            .padding(.trailing, 8)
-                        }
-                        
-                        if app.id != apps.last?.id {
-                            Divider()
+                            
+                            if app.id != filteredApps.last?.id {
+                                Divider()
+                            }
                         }
                     }
                 }
-            }
-            .overlay(alignment: .center) {
-                if deviceManager.adapter == nil && !isLoadingApps {
-                    EmptyView()
-                } else if isLoadingApps && apps.isEmpty {
-                    VStack(spacing: 12) {
-                        ProgressView()
-                        Text("Connecting…")
-                            .foregroundStyle(.secondary)
-                    }
-                } else if case .failure(let issue) = deviceManager.isMounted {
-                    VStack(spacing: 12) {
-                        Image(systemName: "exclamationmark.triangle")
-                            .font(.largeTitle)
-                            .foregroundStyle(.orange)
-                        Text(issue)
-                            .multilineTextAlignment(.center)
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal)
-                        Button("Retry") { startTunnel() }
-                            .buttonStyle(.borderedProminent)
-                    }
-                    .padding()
-                } else if apps.isEmpty {
-                    Text("No Apps")
+                .overlay(alignment: .center) {
+                    emptyState
+                }
+                .sheet(item: $scriptPickerApp) { app in
+                    ScriptPickerView(app: app)
                 }
             }
-            .sheet(item: $scriptPickerApp) { app in
-                ScriptPickerView(app: app)
-            }
+            .navigationTitle(L10n.string("Apps"))
+            .navigationBarTitleDisplayMode(.inline)
+            .searchable(
+                text: $searchText,
+                placement: .navigationBarDrawer(displayMode: .always),
+                prompt: Text(L10n.string("Search apps…"))
+            )
         }
         .sheet(isPresented: $showingScript) {
             LogsView()
@@ -233,26 +276,126 @@ struct AppView: View {
         }
     }
     
+    @ViewBuilder
+    private var emptyState: some View {
+        if isLoadingApps && sourceApps.isEmpty {
+            VStack(spacing: 12) {
+                ProgressView()
+                Text("Connecting…")
+                    .foregroundStyle(.secondary)
+            }
+        } else if mode == .jit, case .failure(let issue) = deviceManager.isMounted {
+            VStack(spacing: 12) {
+                Image(systemName: "exclamationmark.triangle")
+                    .font(.largeTitle)
+                    .foregroundStyle(.orange)
+                Text(issue)
+                    .multilineTextAlignment(.center)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal)
+                Button("Retry") { startTunnel() }
+                    .buttonStyle(.borderedProminent)
+            }
+            .padding()
+        } else if hasAttemptedStart && deviceManager.adapter == nil {
+            VStack(spacing: 12) {
+                Image(systemName: "exclamationmark.triangle")
+                    .font(.largeTitle)
+                    .foregroundStyle(.orange)
+                Text(deviceManager.isMounted.failureReason ?? L10n.string("Not connected"))
+                    .multilineTextAlignment(.center)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal)
+                Button("Retry") { startTunnel() }
+                    .buttonStyle(.borderedProminent)
+            }
+            .padding()
+        } else if !hasAttemptedStart {
+            EmptyView()
+        } else if sourceApps.isEmpty {
+            Text("No Apps")
+        } else if filteredApps.isEmpty {
+            VStack(spacing: 10) {
+                Image(systemName: "magnifyingglass")
+                    .font(.largeTitle)
+                    .foregroundStyle(.secondary)
+                Text(L10n.format("No apps match \"%@\".", searchText))
+                    .multilineTextAlignment(.center)
+                    .foregroundStyle(.secondary)
+            }
+            .padding()
+        }
+    }
+    
+    private func badge(for app: SideApp) -> AppBadge {
+        switch mode {
+        case .jit:
+            if let assigned = scriptAssignments[app.bundleIdentifier] {
+                return AppBadge(text: L10n.format("Script: %@", assigned), systemImage: "doc.text.fill", tinted: true)
+            }
+            return AppBadge(
+                text: L10n.format("Auto: %@", Scripts.getScriptFromName(app.name).name),
+                systemImage: "wand.and.stars",
+                tinted: false
+            )
+        case .allApps:
+            if metalHUDEnabled {
+                return AppBadge(text: L10n.string("Launch with Metal HUD"), systemImage: "speedometer", tinted: true)
+            }
+            return AppBadge(text: L10n.string("Open App"), systemImage: "arrow.up.forward.app", tinted: false)
+        }
+    }
+    
     private func startTunnel() {
+        hasAttemptedStart = true
         isLoadingApps = true
         Task.detached(priority: .userInitiated) {
             do {
                 try await deviceManager.setupTunnel()
                 await deviceManager.runCheckMounted(mountIfNeeded: true)
-                let result = try? await DeviceManager.shared.listApps()
+                let categories = try? await DeviceManager.shared.listAppCategories()
                 await MainActor.run {
-                    let newApps = (result ?? []).sorted { $0.bundleIdentifier < $1.bundleIdentifier }
-                    let newHash = newApps.map(\.bundleIdentifier).joined().hashValue
-                    let oldHash = self.apps.map(\.bundleIdentifier).joined().hashValue
-                    if newHash != oldHash {
-                        self.apps = newApps
+                    let newApps = (categories?.debuggable ?? []).sorted { lhs, rhs in
+                        let order = lhs.name.localizedCaseInsensitiveCompare(rhs.name)
+                        if order != .orderedSame { return order == .orderedAscending }
+                        return lhs.bundleIdentifier < rhs.bundleIdentifier
                     }
+                    let newAllApps = (categories?.all ?? []).sorted { lhs, rhs in
+                        let order = lhs.name.localizedCaseInsensitiveCompare(rhs.name)
+                        if order != .orderedSame { return order == .orderedAscending }
+                        return lhs.bundleIdentifier < rhs.bundleIdentifier
+                    }
+                    self.apps = newApps
+                    self.allApps = newAllApps
                     isLoadingApps = false
                 }
             } catch {
                 await MainActor.run {
                     isLoadingApps = false
                     deviceManager.isMounted = .failure(issue: error.localizedDescription)
+                }
+            }
+        }
+    }
+    
+    private func launchApp(for app: SideApp) {
+        guard deviceManager.adapter != nil else {
+            Alert.showSyncAlert(
+                title: L10n.string("Unable to Launch App"),
+                message: L10n.string("StosDebug is not connected to the device yet. Wait for the tunnel to connect, then try again."),
+                actions: []
+            ) { _ in }
+            return
+        }
+        
+        Thread.detachNewThread {
+            if let error = deviceManager.launchApp(bundleID: app.bundleIdentifier) {
+                DispatchQueue.main.async {
+                    Alert.showSyncAlert(
+                        title: L10n.string("Unable to Launch App"),
+                        message: error,
+                        actions: []
+                    ) { _ in }
                 }
             }
         }
@@ -286,6 +429,7 @@ struct SettingsView: View {
 
     @AppStorage("alwaysRunScripts") var alwaysRunScripts = false
     @AppStorage("preferLocalDevVPN") var preferLocalDevVPN = false
+    @AppStorage("metalHUDEnabled") var metalHUDEnabled = false
     @ObservedObject var deviceManager: DeviceManager
     @ObservedObject private var languageManager = LanguageManager.shared
     private var pairingURL: URL { deviceManager.pairingFileURL }
@@ -422,6 +566,21 @@ struct SettingsView: View {
             }
             
             Section {
+                Toggle(isOn: $metalHUDEnabled) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Metal HUD")
+                        Text("Adds Apple's Metal performance HUD to apps launched from StosDebug, including App Store apps.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            } header: {
+                Text("Performance")
+            } footer: {
+                Text("Implemented with the MTL_HUD_ENABLED launch environment variable. The HUD appears only in apps launched while this is on; an already running app may be relaunched.")
+            }
+            
+            Section {
                 Toggle("Prefer LocalDevVPN", isOn: $preferLocalDevVPN)
                 
                 LabeledContent("Transport", value: deviceManager.connectionStatusText)
@@ -547,7 +706,7 @@ struct LogsView: View {
 
 struct AppListRow: View {
     let app: SideApp
-    var assignedScriptName: String? = nil
+    var badge: AppBadge? = nil
     @ObservedObject private var languageManager = LanguageManager.shared
 
 
@@ -576,16 +735,10 @@ struct AppListRow: View {
                 }
                 .font(.caption2)
                 
-                if let assignedScriptName {
-                    Label(L10n.format("Script: %@", assignedScriptName), systemImage: "doc.text.fill")
+                if let badge {
+                    Label(badge.text, systemImage: badge.systemImage)
                         .font(.caption2)
-                        .foregroundStyle(.tint)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                } else {
-                    Label(L10n.format("Auto: %@", Scripts.getScriptFromName(app.name).name), systemImage: "wand.and.stars")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(badge.tinted ? Color.accentColor : Color.secondary)
                         .lineLimit(1)
                         .truncationMode(.middle)
                 }

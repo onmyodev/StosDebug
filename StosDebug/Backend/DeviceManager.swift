@@ -366,6 +366,8 @@ final class DeviceManager: ObservableObject {
         }
         
         var finalPID = UInt64(pid ?? 0)
+        let hudEnabled = MetalHUD.isEnabled
+        let hudEnvironment = MetalHUD.environmentVariables
         
         if let bundleID, let pid, launchApp {
             var backPid: UInt64 = 0
@@ -373,24 +375,36 @@ final class DeviceManager: ObservableObject {
             err = process_control_new(remoteServer, &processControl)
             
             if err == nil {
-                err = process_control_launch_app(
-                    processControl,
-                    bundleID,
-                    nil,
-                    0,
-                    nil,
-                    0,
-                    false,
-                    false,
-                    &backPid
-                )
+                err = bundleID.withCString { cBundleID in
+                    withCStringArray(hudEnvironment) { envPtr, envCount in
+                        process_control_launch_app(
+                            processControl,
+                            cBundleID,
+                            envPtr,
+                            envCount,
+                            nil,
+                            0,
+                            false,
+                            hudEnabled,
+                            &backPid
+                        )
+                    }
+                }
                 
-                _ = process_control_disable_memory_limit(processControl, finalPID)
-                process_control_free(processControl)
             }
             
-            if backPid != pid && finalPID != 0 && !forcePID {
+            // With Metal HUD on, the app was relaunched (kill_existing), so the
+            // old PID is gone; use the PID returned by the launch even if the
+            // URL asked to force the original one.
+            if backPid != pid && finalPID != 0 && (!forcePID || hudEnabled) {
                 finalPID = backPid
+            }
+            
+            if let processControl {
+                if err == nil {
+                    _ = process_control_disable_memory_limit(processControl, finalPID)
+                }
+                process_control_free(processControl)
             }
             
         } else if let bundleID {
@@ -398,17 +412,21 @@ final class DeviceManager: ObservableObject {
             err = process_control_new(remoteServer, &processControl)
             
             if err == nil {
-                err = process_control_launch_app(
-                    processControl,
-                    bundleID,
-                    nil,
-                    0,
-                    nil,
-                    0,
-                    true,
-                    false,
-                    &finalPID
-                )
+                err = bundleID.withCString { cBundleID in
+                    withCStringArray(hudEnvironment) { envPtr, envCount in
+                        process_control_launch_app(
+                            processControl,
+                            cBundleID,
+                            envPtr,
+                            envCount,
+                            nil,
+                            0,
+                            true,
+                            hudEnabled,
+                            &finalPID
+                        )
+                    }
+                }
                 
                 _ = process_control_disable_memory_limit(processControl, finalPID)
                 process_control_free(processControl)
@@ -488,14 +506,81 @@ final class DeviceManager: ObservableObject {
         return 0
     }
     
-    func listApps(gettaskallow: Bool = true) throws -> [SideApp] {
+    /// Launches an app without enabling JIT or attaching a debugger.
+    ///
+    /// Used by the "All Apps" tab: when the Metal HUD setting is on the app is
+    /// relaunched with `MTL_HUD_ENABLED=1`; when it is off the app is simply
+    /// opened without terminating a running instance. No Developer Disk Image
+    /// or get-task-allow entitlement is needed.
+    ///
+    /// - Returns: `nil` on success, otherwise a localized error message.
+    @discardableResult
+    func launchApp(bundleID: String) -> String? {
+        guard let adapter, let handshake else {
+            return L10n.string("StosDebug is not connected to the device yet. Wait for the tunnel to connect, then try again.")
+        }
+        
+        var remoteServer: RemoteServerHandle?
+        if let error = remote_server_connect_rsd(adapter, handshake, &remoteServer) {
+            return L10n.format("Remote server failed: %@", consumeErrorMessage(error))
+        }
+        defer {
+            if let remoteServer { remote_server_free(remoteServer) }
+        }
+        
+        var processControl: ProcessControlHandle?
+        if let error = process_control_new(remoteServer, &processControl) {
+            return L10n.format("Process control failed: %@", consumeErrorMessage(error))
+        }
+        guard let processControl else {
+            return L10n.string("Process control failed: no handle")
+        }
+        defer { process_control_free(processControl) }
+        
+        var pid: UInt64 = 0
+        let hudEnabled = MetalHUD.isEnabled
+        let environment = hudEnabled ? ["MTL_HUD_ENABLED=1"] : []
+        let launchError = bundleID.withCString { cBundleID in
+            withCStringArray(environment) { envPtr, envCount in
+                process_control_launch_app(
+                    processControl,
+                    cBundleID,
+                    envPtr,
+                    envCount,
+                    nil,
+                    0,
+                    false,
+                    hudEnabled,
+                    &pid
+                )
+            }
+        }
+        if let launchError {
+            return L10n.format("Failed to launch app: %@", consumeErrorMessage(launchError))
+        }
+        
+        ConnectionLog.log("Launched \(bundleID) from All Apps with Metal HUD \(hudEnabled ? "on" : "off") (pid \(pid)).")
+        return nil
+    }
+    
+    private func consumeErrorMessage(_ error: UnsafeMutablePointer<IdeviceFfiError>) -> String {
+        let message = error.pointee.message.string
+        idevice_error_free(error)
+        return message
+    }
+    
+    /// Fetches the installed user apps once, returning both the full list and
+    /// the subset that carries get-task-allow (eligible for JIT). Using one
+    /// installation_proxy query for both lists avoids blocking the main actor
+    /// twice when the Apps screen loads.
+    func listAppCategories() throws -> (all: [SideApp], debuggable: [SideApp]) {
         var client: InstallationProxyClientHandle? = nil
 
         let error = installation_proxy_connect_rsd(adapter, handshake, &client)
         if let error = error?.pointee {
             print("First one")
             print(error.message.string)
-            return []
+            return ([], [])
         }
 
         defer { installation_proxy_client_free(client) }
@@ -506,10 +591,10 @@ final class DeviceManager: ObservableObject {
         if let error = getAppsError {
             print("second one")
             print(error.pointee.message.string)
-            return []
+            return ([], [])
         }
 
-        guard let appsPointer = resultPlist else { return [] }
+        guard let appsPointer = resultPlist else { return ([], []) }
         let appsArray = appsPointer.assumingMemoryBound(to: plist_t?.self)
 
         defer {
@@ -520,20 +605,18 @@ final class DeviceManager: ObservableObject {
             }
         }
         
-        var sideApps: [SideApp] = []
+        var allApps: [SideApp] = []
+        var debuggableApps: [SideApp] = []
         
         for i in 0..<resultCount {
             guard let app = appsArray[i] else { continue }
             
-            if gettaskallow {
-                guard
-                    let entitlements = plist_dict_get_item(app, "Entitlements"),
-                    let getTaskNode = plist_dict_get_item(entitlements, "get-task-allow")
-                else { continue }
-                
+            var isDebuggable = false
+            if let entitlements = plist_dict_get_item(app, "Entitlements"),
+               let getTaskNode = plist_dict_get_item(entitlements, "get-task-allow") {
                 var isAllowed: UInt8 = 0
                 plist_get_bool_val(getTaskNode, &isAllowed)
-                if isAllowed == 0 { continue }
+                isDebuggable = isAllowed != 0
             }
             
             guard let bidNode = plist_dict_get_item(app, "CFBundleIdentifier") else { continue }
@@ -563,10 +646,18 @@ final class DeviceManager: ObservableObject {
             }
             
             let sideApp = SideApp(name: appName, bundleIdentifier: bundleID)
-            sideApps.append(sideApp)
+            allApps.append(sideApp)
+            if isDebuggable {
+                debuggableApps.append(sideApp)
+            }
         }
         
-        return sideApps
+        return (allApps, debuggableApps)
+    }
+    
+    func listApps(gettaskallow: Bool = true) throws -> [SideApp] {
+        let categories = try listAppCategories()
+        return gettaskallow ? categories.debuggable : categories.all
     }
     
     

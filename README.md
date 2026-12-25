@@ -152,6 +152,35 @@ which resolves the selected language's `Localizable.strings` at runtime.
 System-provided pickers such as the Files browser still follow the device
 language, as noted in the Settings footer.
 
+## Metal HUD
+
+Settings → **Performance → Metal HUD** toggles injection of Apple's Metal
+Performance HUD for apps launched from StosDebug. This follows
+[iOS-MetalHUD-Injector](https://github.com/wurezhwe/iOS-MetalHUD-Injector):
+Metal reads `MTL_HUD_ENABLED=1` from the process environment, and CoreDevice
+process control's `launch_app` accepts an environment dictionary. Because that
+path does not check code signing, it also works for App Store apps without
+`get-task-allow`.
+
+The switch only affects apps launched while it is on (an already running app
+may be relaunched so the variable takes effect). JIT launches also receive the
+variable, so the JIT tab enables both JIT and Metal HUD when the switch is on.
+
+## Apps screen
+
+The first tab has a segmented mode bar and a search box (matches app name and
+bundle identifier):
+
+| Mode | App list | Tapping an app |
+| --- | --- | --- |
+| **JIT** | apps with `get-task-allow` | enables JIT (script when TXM/Always Runs Scripts, otherwise attach/detach) and, when Metal HUD is on, relaunches with `MTL_HUD_ENABLED=1` |
+| **All Apps** | every user-installed app | with Metal HUD on: launches the app with `MTL_HUD_ENABLED=1`; with it off: just opens the app |
+
+`All Apps` never enables JIT or attaches a debugger and does not require a
+mounted Developer Disk Image. Per-app script assignment (the **⋯** menu) is
+available in JIT mode; All Apps rows show `Launch with Metal HUD` or `Open App`
+instead of the script badge.
+
 ## How the VPN-free transport works
 
 Based on the socket technique published by [zhosix/ldprobe](https://github.com/zhosix/ldprobe)
@@ -236,5 +265,7 @@ no app icon; the app binary, scripts and Info.plist are the Release build.
   cross-checking this transport.
 * [StikDebug](https://github.com/StikDebug/StikDebug) — TXM detection logic,
   the latest JIT scripts and the app-to-script assignments.
+* [iOS-MetalHUD-Injector](https://github.com/wurezhwe/iOS-MetalHUD-Injector) —
+  the Metal HUD `MTL_HUD_ENABLED` launch-environment approach.
 * [jkcoxson/idevice](https://github.com/jkcoxson/idevice) — the FFI used by this
   app.
