@@ -12,7 +12,7 @@
 
 import Foundation
 
-struct Scripts: Equatable {
+nonisolated struct Scripts: Equatable {
     let name: String
     let customURL: URL?
     let customData: Data?
@@ -20,10 +20,10 @@ struct Scripts: Equatable {
 
     static var customScript: [String: Scripts] = [:]
 
-    static let universal = Scripts("universal")
-    static let geode = Scripts("Geode")
-    static let legacy = Scripts("legacy")
-    static let maciOS = Scripts("maciOS")
+    static let universal = Scripts("universal.js")
+    static let geode = Scripts("Geode.js")
+    static let legacy = Scripts("legacy.js")
+    static let maciOS = Scripts("maciOS.js")
 
     /// App names exactly as StikDebug's AutoScriptAssignments lists them, with
     /// the latest script each one should use. `listApps()` prefers
@@ -90,7 +90,9 @@ struct Scripts: Equatable {
 
 extension Scripts {
     var scriptPath: URL {
-        customURL ?? Bundle.main.bundleURL.appendingPathComponent(name).appendingPathExtension("js")
+        if let customURL { return customURL }
+        if let libraryItem = ScriptLibrary.scriptItem(named: name) { return libraryItem.url }
+        return Bundle.main.bundleURL.appendingPathComponent(name)
     }
 
     var scriptName: String { name }
@@ -104,10 +106,22 @@ extension Scripts {
             return try? Data(contentsOf: url)
         }
 
-        if let url = Bundle.main.url(forResource: name, withExtension: "js") {
+        // Prefer the copy in Documents/scripts (which is what the Scripts tab
+        // shows and what the built-in read-only editor views), then the bundle.
+        if let libraryItem = ScriptLibrary.scriptItem(named: name),
+           let data = try? Data(contentsOf: libraryItem.url) {
+            return data
+        }
+
+        let bundleURL = Bundle.main.bundleURL.appendingPathComponent(name)
+        if let data = try? Data(contentsOf: bundleURL) {
+            return data
+        }
+
+        if let url = Bundle.main.url(forResource: name, withExtension: nil) {
             return try? Data(contentsOf: url)
         }
 
-        return try? Data(contentsOf: scriptPath)
+        return nil
     }
 }

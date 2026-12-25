@@ -79,8 +79,8 @@ when detection says Non-TXM. It applies to both app taps and
 `stosdebug://enableJIT` URLs, and takes effect immediately. Unlike StikDebug's
 override (which only flips the TXM flag and still has no script for apps
 outside its auto map or on iOS < 26), StosDebug always resolves a runnable
-script: assigned apps get their StikDebug script and everything else falls
-back to `universal.js`.
+script: an explicit per-app assignment wins, otherwise the app gets its
+StikDebug auto-map script, and everything else falls back to `universal.js`.
 
 ## JIT scripts
 
@@ -99,6 +99,40 @@ follows StikDebug's `AutoScriptAssignments`:
 The old `classic.js`, `classic_geode.js` and `universal+manic.jitrpl` patch
 format were removed. `listApps()` now prefers `CFBundleDisplayName` (falling
 back to `CFBundleName`) so app names match these assignments.
+
+## Script management and per-app assignments
+
+The **Scripts** tab in the bottom tab bar manages scripts, modelled on
+StikDebug's script library:
+
+* Built-in scripts are copied from the app bundle into `Documents/scripts` on
+  first use. They are read-only in the UI; open one and tap **Duplicate** to
+  make an editable copy.
+* **Import Script…** accepts one or more `.js` files from Files. Name clashes
+  get ` (2)`, ` (3)`, … like StikDebug. **New Script** creates an empty `.js`
+  file; custom scripts can be edited in-app, duplicated, and deleted via
+  swipe or the context menu.
+* Each app row has a **⋯** menu with **Assign Script…**. The picker offers
+  **Automatic** (the built-in StikDebug map) plus every built-in and custom
+  script. Selecting a script overrides automatic selection for that bundle
+  identifier only; **Use Automatic Script** removes the override.
+* Assigned apps show a `Script: …` badge in the Apps list; unassigned apps
+  show `Auto: <script>` so the active default remains visible.
+* Resolution order is: explicit assignment (if the file still exists) →
+  built-in app-name mapping → `universal.js`. Assignments are stored in
+  UserDefaults under `BundleScriptMap` (the same key StikDebug uses) and are
+  also honoured by the `stosdebug://enableJIT` URL scheme. Assignments also
+  record the app's display name (`BundleScriptAppNames`) so a URL from
+  LiveContainer — which sends the container's own bundle ID plus the guest
+  app's name — resolves the guest app's assignment by name and does not apply
+  the container's own assignment to a guest.
+* Deleting a custom script clears assignments to it, so affected apps return
+  to automatic selection. A stale or unreadable assignment (the file
+  disappeared or became unreadable outside the app) also falls back to
+  automatic selection and is cleared.
+
+Automatic selection remains the default and is never removed; per-app
+assignments are an optional override.
 
 ## How the VPN-free transport works
 

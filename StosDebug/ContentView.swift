@@ -20,6 +20,10 @@ struct ContentView: View {
             Tab("Apps", systemImage: "square.stack.3d.up") {
                 AppView(showingScript: $showingScript, isMounted: $deviceManager.isMounted)
             }
+            
+            Tab("Scripts", systemImage: "doc.text") {
+                ScriptsView()
+            }
     
             Tab("Settings", systemImage: "gear") {
                 SettingsView(deviceManager: deviceManager)
@@ -54,8 +58,9 @@ struct ContentView: View {
                         if let script = params.scriptData {
                             _ = deviceManager.startDebugApp(bundleID: params.bundleId, pid: params.pid, forcePID: params.forcePID ?? false, launchApp: shouldLaunchApp, useScript: true, script: Scripts.custom(name: params.appName.lowercased(), data: script))
                         } else {
-                            let script = Scripts.getScriptFromName(params.appName)
-                            _ = deviceManager.startDebugApp(bundleID: params.bundleId, pid: params.pid, forcePID: params.forcePID ?? false, launchApp: shouldLaunchApp, useScript: true, script: script)
+                            let resolved = ScriptLibrary.resolvedURLScript(forBundleID: params.bundleId, appName: params.appName)
+                            ConnectionLog.log("enableJIT URL: using \(resolved.source == .assigned ? "assigned" : "automatic") script \(resolved.fileName) for \(params.appName)")
+                            _ = deviceManager.startDebugApp(bundleID: params.bundleId, pid: params.pid, forcePID: params.forcePID ?? false, launchApp: shouldLaunchApp, useScript: true, script: resolved.script)
                         }
                     } else {
                         _ = deviceManager.startDebugApp(bundleID: params.bundleId, pid: params.pid, forcePID: params.forcePID ?? false, launchApp: shouldLaunchApp)
@@ -101,6 +106,8 @@ struct AppView: View {
     @Binding var isMounted: DeviceError  // Updated to DeviceError
     @State private var mountTask: Task<Void, Never>?
     @State private var isLoadingApps: Bool = false
+    @State private var scriptAssignments: [String: String] = ScriptLibrary.assignmentMap()
+    @State private var scriptPickerApp: SideApp?
     
     let locationDelegate = LocationDelegate()
     let deviceManager = DeviceManager.shared
@@ -109,32 +116,39 @@ struct AppView: View {
         VStack {
             ScrollView {
                 LazyVStack {
-                    ForEach(apps.indices, id: \.self) { index in
-                        AppListRow(app: apps[index])
-                            .padding()
-                            .onTapGesture {
-                                if deviceManager.isMounted != .success {
-                                    Alert.showSyncAlert(title: "DDI is not mounted", message: "Please go into settings and mount the Developer Disk Image.", actions: []) { _ in }
-                                    return
+                    ForEach(apps) { app in
+                        HStack(spacing: 0) {
+                            AppListRow(app: app, assignedScriptName: scriptAssignments[app.bundleIdentifier])
+                                .padding()
+                                .contentShape(Rectangle())
+                                .onTapGesture {
+                                    enableJIT(for: app)
+                                }
+                            
+                            Menu {
+                                Button {
+                                    scriptPickerApp = app
+                                } label: {
+                                    Label("Assign Script…", systemImage: "doc.text")
                                 }
                                 
-                                Thread.detachNewThread {
-                                    if ProcessInfo.processInfo.hasTXM {
-                                        let script = Scripts.getScriptFromName(apps[index].name)
-                                        
-                                        _ = deviceManager.startDebugApp(bundleID: apps[index].bundleIdentifier, useScript: true, script: script) { viewModel in
-                                            DispatchQueue.main.async {
-                                                showingScript = true
-                                            }
-                                        }
-                                        
-                                    } else {
-                                        _ = deviceManager.startDebugApp(bundleID: apps[index].bundleIdentifier)
+                                if scriptAssignments[app.bundleIdentifier] != nil {
+                                    Button(role: .destructive) {
+                                        ScriptLibrary.assignScript(fileName: nil, to: app.bundleIdentifier)
+                                    } label: {
+                                        Label("Use Automatic Script", systemImage: "arrow.uturn.backward")
                                     }
                                 }
+                            } label: {
+                                Image(systemName: "ellipsis.circle")
+                                    .font(.title3)
+                                    .frame(width: 40, height: 44)
+                                    .contentShape(Rectangle())
                             }
+                            .padding(.trailing, 8)
+                        }
                         
-                        if index != apps.count - 1 {
+                        if app.id != apps.last?.id {
                             Divider()
                         }
                     }
@@ -166,9 +180,18 @@ struct AppView: View {
                     Text("No Apps")
                 }
             }
+            .sheet(item: $scriptPickerApp) { app in
+                ScriptPickerView(app: app)
+            }
         }
         .sheet(isPresented: $showingScript) {
             LogsView()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .scriptAssignmentsChanged)) { _ in
+            scriptAssignments = ScriptLibrary.assignmentMap()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .scriptLibraryChanged)) { _ in
+            scriptAssignments = ScriptLibrary.assignmentMap()
         }
         .onAppear() {
             if FileManager.default.fileExists(atPath: deviceManager.pairingFileURL.path) {
@@ -228,6 +251,28 @@ struct AppView: View {
                     isLoadingApps = false
                     deviceManager.isMounted = .failure(issue: error.localizedDescription)
                 }
+            }
+        }
+    }
+    
+    private func enableJIT(for app: SideApp) {
+        if deviceManager.isMounted != .success {
+            Alert.showSyncAlert(title: "DDI is not mounted", message: "Please go into settings and mount the Developer Disk Image.", actions: []) { _ in }
+            return
+        }
+        
+        Thread.detachNewThread {
+            if ProcessInfo.processInfo.hasTXM {
+                let resolved = ScriptLibrary.resolvedScript(forBundleID: app.bundleIdentifier, appName: app.name)
+                ConnectionLog.log("Using \(resolved.source == .assigned ? "assigned" : "automatic") script \(resolved.fileName) for \(app.name)")
+                
+                _ = deviceManager.startDebugApp(bundleID: app.bundleIdentifier, useScript: true, script: resolved.script) { viewModel in
+                    DispatchQueue.main.async {
+                        showingScript = true
+                    }
+                }
+            } else {
+                _ = deviceManager.startDebugApp(bundleID: app.bundleIdentifier)
             }
         }
     }
@@ -476,6 +521,7 @@ struct LogsView: View {
 
 struct AppListRow: View {
     let app: SideApp
+    var assignedScriptName: String? = nil
 
 
     var body: some View {
@@ -502,6 +548,20 @@ struct AppListRow: View {
                         .truncationMode(.tail)
                 }
                 .font(.caption2)
+                
+                if let assignedScriptName {
+                    Label("Script: \(assignedScriptName)", systemImage: "doc.text.fill")
+                        .font(.caption2)
+                        .foregroundStyle(.tint)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                } else {
+                    Label("Auto: \(Scripts.getScriptFromName(app.name).name)", systemImage: "wand.and.stars")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
             }
 
             Spacer()
