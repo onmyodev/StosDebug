@@ -25,6 +25,7 @@ xcuserdata/
 # Local reference checkouts used while developing (not part of StosDebug)
 /SideStore/
 /StikDebug/
+/iOS-MetalHUD-Injector/
 /ldprobe/
 
 # Editors / temporary files
