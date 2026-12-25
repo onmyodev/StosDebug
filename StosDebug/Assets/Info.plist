@@ -8,6 +8,8 @@
 	<array>
 		<string>com.stossy11.StosDebug-26.4.runscript</string>
 	</array>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>StosDebug uses this device's own Wi-Fi or Personal Hotspot address to reach lockdownd and enable JIT without a loopback VPN.</string>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>

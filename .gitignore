@@ -1,0 +1,34 @@
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+
+# Xcode build products and archives
+build/
+DerivedData/
+*.xcarchive
+*.ipa
+*.dSYM
+*.dSYM.zip
+*.app
+
+# Xcode per-user state (shared project settings stay tracked)
+xcuserdata/
+*.xcuserstate
+*.xcscmblueprint
+*.xccheckout
+
+# Swift Package Manager
+.swiftpm/
+.build/
+
+# Local reference checkouts used while developing (not part of StosDebug)
+/SideStore/
+/StikDebug/
+/ldprobe/
+
+# Editors / temporary files
+.vscode/
+.idea/
+*.swp
+*~

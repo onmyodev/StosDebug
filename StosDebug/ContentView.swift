@@ -236,9 +236,16 @@ struct AppView: View {
 
 struct SettingsView: View {
 
-    @AppStorage("forceTXM") var forceTXM = false
+    @AppStorage("alwaysRunScripts") var alwaysRunScripts = false
+    @AppStorage("preferLocalDevVPN") var preferLocalDevVPN = false
     @ObservedObject var deviceManager: DeviceManager
-    let pairingURL = DeviceManager.shared.pairingFileURL
+    private var pairingURL: URL { deviceManager.pairingFileURL }
+    
+    private var pairingFileSummary: String? {
+        let url = deviceManager.pairingFileURL
+        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        return (try? PairingRecord.load(from: url))?.formatSummary ?? "Unrecognized pairing file"
+    }
     
     var body: some View {
         List {
@@ -322,11 +329,40 @@ struct SettingsView: View {
                     }
                 }
                 
-                if !ProcessInfo.processInfo.alhasTXM {
-                    Toggle("Force TXM", isOn: $forceTXM)
-                }
             } footer: {
-                Text("\(UIDevice.modelName) | \(ProcessInfo.processInfo.alhasTXM ? "TXM" : "Non-TXM") | \(deviceManager.adapter == nil ? "Tunnel not started" : "Tunnel Started") | \(deviceManager.mountStatusText)")
+                Text("\(UIDevice.modelName) [\(ProcessInfo.processInfo.hardwareIdentifier)] | iOS \(UIDevice.current.systemVersion) | \(ProcessInfo.processInfo.txmStatusText) | \(deviceManager.connectionStatusText) | \(deviceManager.mountStatusText)")
+            }
+            
+            Section {
+                Toggle(isOn: $alwaysRunScripts) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Always Runs Scripts")
+                        Text("Runs the TXM JIT script even when detection says this device is Non-TXM. Use this if enabling JIT only attaches and does not take effect.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                
+                LabeledContent("TXM Detection", value: ProcessInfo.processInfo.txmStatusText)
+                LabeledContent("Hardware", value: "\(ProcessInfo.processInfo.hardwareIdentifier) • iOS \(UIDevice.current.systemVersion)")
+            } header: {
+                Text("JIT Scripts")
+            } footer: {
+                Text("Detection follows StikDebug: iOS 27+ (except iPad8,11/12), or iOS 26 with iPhone14,2+/iPad14,5+ hardware. Always Runs Scripts bypasses the detection gate for every app; unrecognised apps use universal.js.")
+            }
+            
+            Section {
+                Toggle("Prefer LocalDevVPN", isOn: $preferLocalDevVPN)
+                
+                LabeledContent("Transport", value: deviceManager.connectionStatusText)
+                
+                if let pairingFileSummary {
+                    LabeledContent("Pairing File", value: pairingFileSummary)
+                }
+            } header: {
+                Text("Connection")
+            } footer: {
+                Text("When off, StosDebug tries a VPN-free direct connection first whenever the pairing file contains a classic lockdown record; this needs Wi-Fi or Personal Hotspot. If direct fails, or the file only has Remote Pairing credentials, it falls back to LocalDevVPN. Restart the tunnel after changing this setting.")
             }
         }
         .onAppear() {
@@ -475,24 +511,6 @@ struct AppListRow: View {
         .shadow(radius: 10)
     }
 }
-
-extension FileManager {
-    func filePath(atPath path: String, withLength length: Int) -> String? {
-        guard let file = try? contentsOfDirectory(atPath: path).filter({ $0.count == length }).first else { return nil }
-        return "\(path)/\(file)"
-    }
-}
-
-public extension ProcessInfo {
-    var alhasTXM: Bool {
-        { if let boot = FileManager.default.filePath(atPath: "/System/Volumes/Preboot", withLength: 36), let file = FileManager.default.filePath(atPath: "\(boot)/boot", withLength: 96) { return access("\(file)/usr/standalone/firmware/FUD/Ap,TrustedExecutionMonitor.img4", F_OK) == 0 } else { return (FileManager.default.filePath(atPath: "/private/preboot", withLength: 96).map { access("\($0)/usr/standalone/firmware/FUD/Ap,TrustedExecutionMonitor.img4", F_OK) == 0 }) ?? false } }()
-    }
-    
-    var hasTXM: Bool {
-        UserDefaults.standard.bool(forKey: "forceTXM") ? true : alhasTXM
-    }
-}
-
 
 class LocationDelegate: NSObject, CLLocationManagerDelegate {
 

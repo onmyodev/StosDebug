@@ -1,0 +1,188 @@
+# StosDebug
+
+An on-device JIT enabler for iOS 17.4+ (including iOS 26.4+ and 27), powered by
+[jkcoxson/idevice](https://github.com/jkcoxson/idevice).
+
+This tree adds **VPN-free JIT**: on a pairing file that contains a classic
+lockdown record, StosDebug can reach its own `lockdownd` directly and build the
+same RSD connection that `tunnel_create_rppairing` used to build over
+LocalDevVPN. DDI mounting, app list, URL scheme and the JIT scripts work over
+that connection as well.
+
+## Connection modes
+
+| Mode | Pairing record | Network requirement | Notes |
+| --- | --- | --- | --- |
+| **Direct (No VPN)** | classic lockdown (`HostID`, certificates, …) | Wi-Fi (`en*`) IPv4, or Personal Hotspot's `bridge100` IPv4 | Preferred by default; no VPN slot is used |
+| **LocalDevVPN** | Remote Pairing (`rppairing`: `public_key`, `private_key`, `identifier`) | LocalDevVPN connected | Original StosDebug route to `10.7.0.1:49152` |
+| **Combined file** | both | either of the above | Direct is tried first, with LocalDevVPN as fallback |
+
+Settings has a **Prefer LocalDevVPN** toggle (off by default). It reverses the
+order for combined files; a lockdown-only file has no VPN route to fall back to.
+The Settings **Connection** section shows the active transport and which pairing
+formats the imported file contains, and the previous app footer now also shows
+the transport.
+
+## Pairing files for VPN-free mode
+
+A VPN-free direct connection needs a **classic lockdown pairing record**, not
+just a Remote Pairing file:
+
+* classic lockdown: a computer-made record such as `idevice_pair`'s Lockdown
+  export, `jitterbugpair`, or a combined pairing file (for example iLoader's
+  combined export);
+* Remote Pairing only (`pairingFile.plist` from newer `idevice_pair` Remote
+  Pairing flows): still needs LocalDevVPN. The Remote Pairing listener on port
+  49152 rejects connections originating from the phone itself, so there is no
+  VPN-free path for this file format;
+* an iPhone that paired itself on iOS 27 has only a Remote Pairing record and
+  therefore still needs the loopback VPN unless a lockdown record is imported.
+
+StosDebug detects the format from the plist contents and filters the keys before
+handing the record to idevice-ffi, so combined files work with either parser.
+
+## Requirements and limitations
+
+* **Wi-Fi or Personal Hotspot.** The direct transport sources from an on-link,
+  non-loopback, non-point-to-point IPv4 address: `en*` (Wi-Fi) or `bridge*`
+  (Personal Hotspot). With Personal Hotspot enabled, iOS creates `bridge100`
+  (`172.20.10.1/28`) even with no tethered clients, so cellular + Hotspot works.
+  Pure cellular (`pdp_ip0` is point-to-point) and Airplane Mode do not, and the
+  app reports that rather than pretending to connect.
+* **LocalDevVPN is still the fallback.** If there is no usable Wi-Fi/Hotspot
+  address, if the direct handshake fails, or if the pairing file lacks a
+  lockdown record, StosDebug uses the original `10.7.0.1:49152` route.
+* **One heartbeat per pairing.** iOS expects a host-like connection to answer
+  `com.apple.mobile.heartbeat`; a direct tunnel keeps one heartbeat alive for its
+  lifetime. Another app using the same pairing and starting its own heartbeat
+  (SideStore, StikDebug, Feather) ends this one, as does a reboot.
+* **JIT scripts** are StikDebug's current scripts (see below); enabling still
+  goes through `process_control_launch_app` + the debug proxy + the bundled
+  JavaScriptCore scripts.
+
+## TXM detection and Always Runs Scripts
+
+StosDebug uses StikDebug's hardware/OS based TXM detection instead of the old
+`/System/Volumes/Preboot/.../Ap,TrustedExecutionMonitor.img4` file probe, which
+is not reliably visible to a sandboxed app on newer iOS builds:
+
+* iOS 27+: every device except `iPad8,11` / `iPad8,12`.
+* iOS 26.x: TXM hardware only (`iPhone14,2+` / `iPad14,5+`).
+* iOS < 26: Non-TXM.
+
+Settings shows the hardware identifier (`uname`), iOS version and effective TXM
+status, so a mis-detection is visible rather than silent.
+
+The **Always Runs Scripts** toggle (stored as `alwaysRunScripts`; an enabled
+legacy `forceTXM` value is migrated once at launch) forces the script path even
+when detection says Non-TXM. It applies to both app taps and
+`stosdebug://enableJIT` URLs, and takes effect immediately. Unlike StikDebug's
+override (which only flips the TXM flag and still has no script for apps
+outside its auto map or on iOS < 26), StosDebug always resolves a runnable
+script: assigned apps get their StikDebug script and everything else falls
+back to `universal.js`.
+
+## JIT scripts
+
+The bundled scripts are copied from StikDebug's latest set:
+`universal.js`, `Geode.js`, `legacy.js` and `maciOS.js`. App assignment
+follows StikDebug's `AutoScriptAssignments`:
+
+| Apps | Script |
+| --- | --- |
+| Amethyst, Andarium, MeloNX, XeniOS, MeloCafe / MeloCafé, Manic EMU, DukeX, TachyonU, touchHLE, HyperHLE, Applesauce, RPCS3, AetherPS4, Husk, Utsuro, Henge, Swipterm | `universal.js` |
+| Geode | `Geode.js` |
+| UTM, DolphiniOS, Flycast, ARMSX2 iOS | `legacy.js` |
+| maciOS | `maciOS.js` |
+| anything else | `universal.js` |
+
+The old `classic.js`, `classic_geode.js` and `universal+manic.jitrpl` patch
+format were removed. `listApps()` now prefers `CFBundleDisplayName` (falling
+back to `CFBundleName`) so app names match these assignments.
+
+## How the VPN-free transport works
+
+Based on the socket technique published by [zhosix/ldprobe](https://github.com/zhosix/ldprobe)
+and the pairing/lockdown handling in SideStore's minimuxer:
+
+1. On iOS 26.4+, lockdownd resets connections whose source is a loopback VPN
+   peer (`10.7.0.1`), while the sandbox refuses a plain `connect()` to
+   `127.0.0.1:62078` or to the phone's own Wi-Fi address.
+2. A dual-stack `AF_INET6` socket (`IPV6_V6ONLY = 0`) with destination
+   `::ffff:<own en0/bridge100 IPv4>`, `IPV6_BOUND_IF = lo0`, and a source on
+   the on-link address gets past both: the kernel delivers it locally (bypassing
+   the sandbox rule) while lockdownd sees a real on-link source.
+3. `idevice_from_fd` wraps that socket. A classic lockdown session is started,
+   then the `com.apple.mobile.heartbeat` service is kept answering on its own
+   thread, followed by the `com.apple.internal.devicecompute.CoreDeviceProxy`
+   service. Its TCP adapter plus `adapter_connect(rsdPort)` and
+   `rsd_handshake_new` produce the same `AdapterHandle`/`RsdHandshakeHandle`
+   pair that `tunnel_create_rppairing` returns.
+4. `DeviceManager` tries the direct route first (when a lockdown record exists),
+   then falls back to the LocalDevVPN route. A reconnect reuses the still-live
+   heartbeat rather than starting a second one (which would end the tunnel in
+   use). Old adapter/handshake handles are intentionally left alone because
+   in-flight work (JIT scripts, DDI mounting, icon fetches) may still hold
+   local copies, matching the original app's replace-without-free behaviour;
+   only the old heartbeat is stopped when it is not the reused one.
+
+The socket dance is an independent implementation written against Darwin's
+headers; no ldprobe code is copied. The lockdownd → heartbeat →
+CoreDeviceProxy → RSD chain follows the same public idevice-ffi calls SideStore
+uses for its lockdown gateway.
+
+Connection diagnostics are appended to `Documents/stosdebug_connection.log`
+(visible in Files because `UIFileSharingEnabled` is on) and printed to the Xcode
+console.
+
+## Building
+
+```sh
+xcodebuild -project StosDebug.xcodeproj -scheme StosDebug \
+  -sdk iphoneos -configuration Release -destination 'generic/platform=iOS' \
+  -derivedDataPath /tmp/StosDebugDD \
+  CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+```
+
+The project uses a file-system-synchronized group, so new Swift files under
+`StosDebug/` are compiled automatically.
+
+To package an unsigned IPA:
+
+```sh
+WORK=/tmp/StosDebug_build
+xcodebuild -project StosDebug.xcodeproj -scheme StosDebug \
+  -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
+  -archivePath "$WORK/StosDebug.xcarchive" -derivedDataPath "$WORK/DerivedData" \
+  CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+  OTHER_SWIFT_FLAGS="-disable-sandbox" \
+  EXCLUDED_SOURCE_FILE_NAMES="AppIcon.icon" \
+  archive
+mkdir -p "$WORK/ipa/Payload"
+ditto "$WORK/StosDebug.xcarchive/Products/Applications/StosDebug.app" \
+  "$WORK/ipa/Payload/StosDebug.app"
+(cd "$WORK/ipa" && zip -qry "$WORK/StosDebug-unsigned.ipa" Payload)
+```
+
+`EXCLUDED_SOURCE_FILE_NAMES="AppIcon.icon"` skips the Icon Composer asset, whose
+compilation asks CoreSimulator for an `AssetCatalogSimulatorAgent` (not
+available in a headless sandbox). Omit it where Xcode's simulator runtime is
+usable to keep the original app icon. `OTHER_SWIFT_FLAGS="-disable-sandbox"`
+avoids Swift macro expansion failing inside a nested sandbox. The included
+`build/StosDebug-unsigned.ipa` was produced with these flags and therefore has
+no app icon; the app binary, scripts and Info.plist are the Release build.
+
+## Credits
+
+* [zhosix/ldprobe](https://github.com/zhosix/ldprobe) — the VPN-free lockdownd
+  socket technique.
+* [SideStore](https://github.com/SideStore/SideStore) — pairing protocol
+  handling, lockdown/debugserver and JIT flows.
+* [SideInstaller](https://github.com/FrizzleM/SideInstaller) — notes and an
+  earlier implementation of the VPN-free lockdown → heartbeat →
+  CoreDeviceProxy → RSD route, used as a reference while building and
+  cross-checking this transport.
+* [StikDebug](https://github.com/StikDebug/StikDebug) — TXM detection logic,
+  the latest JIT scripts and the app-to-script assignments.
+* [jkcoxson/idevice](https://github.com/jkcoxson/idevice) — the FFI used by this
+  app.

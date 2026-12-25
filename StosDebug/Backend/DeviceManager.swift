@@ -50,7 +50,14 @@ final class DeviceManager: ObservableObject {
     
     var adapter: AdapterHandle?
     var handshake: RsdHandshakeHandle?
-    var pairing: RpPairingFileHandle?
+    
+    /// Keeps the lockdown heartbeat answering for as long as a direct tunnel is
+    /// in use (iOS closes CoreDeviceProxy's tunnel seconds after it stops).
+    private var lockdownHeartbeat: LockdownHeartbeat?
+    
+    /// How the current tunnel was established, shown in Settings.
+    @Published var connectionRoute: TunnelRoute?
+    @Published var connectionDetail: String = ""
     
     @Published var checkMounted: Task<Void, Never>? = nil
     @Published var isMounted: DeviceError = .none
@@ -87,44 +94,181 @@ final class DeviceManager: ObservableObject {
         }
     }
     
-    func setupTunnel() async throws  {
-        if !fileManager.fileExists(atPath: pairingFileURL1.path) && fileManager.fileExists(atPath: pairingFileURL2.path) {
+    /// Human-readable description of the current transport for Settings.
+    var connectionStatusText: String {
+        guard let connectionRoute else { return "Not connected" }
+        return connectionDetail.isEmpty
+            ? connectionRoute.displayName
+            : "\(connectionRoute.displayName) — \(connectionDetail)"
+    }
+    
+    // MARK: - Connection setup
+    
+    private func resolvePairingFileURL() {
+        if !fileManager.fileExists(atPath: pairingFileURL1.path)
+            && fileManager.fileExists(atPath: pairingFileURL2.path) {
             pairingFileURL = pairingFileURL2
         }
-        let string = strdup(URL.documentsDirectory.appendingPathComponent("idevice_log.txt").path)
-        
-        idevice_init_logger(Debug, Debug, string)
-        let err = rp_pairing_file_read(pairingFileURL.path, &pairing)
-        
-        free(string)
-        
-        if let err {
-            throw "Pairing read failed: \(err.pointee.code) \(err.pointee.message.string)"
+    }
+    
+    /// The order in which the formats present in a pairing file are tried.
+    ///
+    /// A classic lockdown record enables the VPN-free direct transport, so it
+    /// is preferred unless the user explicitly asked for LocalDevVPN. Combined
+    /// files can fall back to the Remote Pairing route on any direct failure.
+    private func routeOrder(for record: PairingRecord) -> [PairingRecordFormat] {
+        let preferLocalVPN = UserDefaults.standard.bool(forKey: "preferLocalDevVPN")
+        switch (record.supportsDirectNoVPN, record.supportsRemotePairing) {
+        case (true, true):
+            return preferLocalVPN ? [.remotePairing, .lockdown] : [.lockdown, .remotePairing]
+        case (true, false):
+            return [.lockdown]
+        case (false, true):
+            return [.remotePairing]
+        default:
+            return []
+        }
+    }
+    
+    /// Connects to the device.
+    ///
+    /// A pairing file that contains a classic lockdown record is tried through
+    /// the VPN-free direct transport first (unless "Prefer LocalDevVPN" is on).
+    /// Remote Pairing records use the original LocalDevVPN tunnel
+    /// (`tunnel_create_rppairing` to 10.7.0.1:49152).
+    @MainActor
+    func setupTunnel() async throws {
+        resolvePairingFileURL()
+        if let cPath = strdup(URL.documentsDirectory.appendingPathComponent("idevice_log.txt").path) {
+            idevice_init_logger(Debug, Debug, cPath)
+            free(cPath)
         }
         
-        var addr = sockaddr_in()
-        memset(&addr, 0, MemoryLayout<sockaddr_in>.size)
-        
-        addr.sin_family = sa_family_t(AF_INET)
-        addr.sin_port = CFSwapInt16HostToBig(49152)
-        
-        guard inet_pton(AF_INET, "10.7.0.1", &addr.sin_addr) == 1 else {
-            throw "Invalid IP (shouldn't be possible)"
+        guard fileManager.fileExists(atPath: pairingFileURL.path) else {
+            throw "No pairing file found. Import a pairing file in Settings first."
         }
         
-        let pairing = pairing
+        let record: PairingRecord
+        do {
+            record = try PairingRecord.load(from: pairingFileURL)
+        } catch {
+            throw "Pairing file error: \(error.localizedDescription)"
+        }
+        ConnectionLog.log("Pairing file \(pairingFileURL.lastPathComponent): \(record.formatSummary)")
         
-        try await Task.detached {
+        let order = routeOrder(for: record)
+        guard !order.isEmpty else {
+            throw "Unrecognized pairing file: \(pairingFileURL.lastPathComponent)."
+        }
+        
+        // A direct reconnect reuses the live heartbeat: iOS keeps one
+        // heartbeat per pairing and a new one would end the tunnel currently in
+        // use. Reuse also lets a failed reconnect leave the existing tunnel
+        // alone instead of tearing it down.
+        let previousRoute = connectionRoute
+        let previousHeartbeat = lockdownHeartbeat
+        let heartbeatToReuse: LockdownHeartbeat? = previousHeartbeat?.isAnswering == true
+            ? previousHeartbeat
+            : nil
+        
+        var failures: [(format: PairingRecordFormat, error: Error)] = []
+        for format in order {
+            do {
+                switch format {
+                case .lockdown:
+                    guard let data = record.data(for: .lockdown) else {
+                        throw "Could not prepare the classic lockdown pairing record."
+                    }
+                    let tunnel = try await Task.detached(priority: .userInitiated) {
+                        try DirectLockdownTunnelFactory.connect(
+                            lockdownPairingData: data,
+                            reuseHeartbeat: heartbeatToReuse
+                        )
+                    }.value
+                    installTunnel(
+                        adapter: tunnel.adapter,
+                        handshake: tunnel.handshake,
+                        heartbeat: tunnel.heartbeat,
+                        route: .directNoVPN,
+                        detail: tunnel.source.description
+                    )
+                case .remotePairing:
+                    guard let data = record.data(for: .remotePairing) else {
+                        throw "Could not prepare the Remote Pairing record."
+                    }
+                    let (newAdapter, newHandshake) = try await connectRemotePairingTunnel(pairingData: data)
+                    installTunnel(
+                        adapter: newAdapter,
+                        handshake: newHandshake,
+                        heartbeat: nil,
+                        route: .localDevVPN,
+                        detail: "10.7.0.1:49152"
+                    )
+                }
+                return
+            } catch {
+                ConnectionLog.log("\(format.displayName) route failed: \(error.localizedDescription)")
+                failures.append((format, error))
+            }
+        }
+        
+        // If the old direct tunnel's heartbeat was already gone (or a failed
+        // attempt replaced it), its adapter/handshake can no longer work. Stop
+        // claiming to be connected; the handles themselves are left alone
+        // because an in-flight JIT session may still hold local copies.
+        if previousRoute == .directNoVPN,
+           previousHeartbeat?.isAnswering != true,
+           connectionRoute == .directNoVPN,
+           lockdownHeartbeat === previousHeartbeat {
+            previousHeartbeat?.stop()
+            adapter = nil
+            handshake = nil
+            lockdownHeartbeat = nil
+            connectionRoute = nil
+            connectionDetail = ""
+            ConnectionLog.log("Cleared stale direct connection state after a failed reconnect.")
+        }
+        
+        throw connectionFailureMessage(failures: failures, record: record)
+    }
+    
+    /// Original StosDebug route: Remote Pairing over the LocalDevVPN loopback.
+    private func connectRemotePairingTunnel(pairingData: Data) async throws -> (AdapterHandle, RsdHandshakeHandle) {
+        var pairingHandle: RpPairingFileHandle?
+        let parseError: UnsafeMutablePointer<IdeviceFfiError>? = pairingData.withUnsafeBytes { (raw: UnsafeRawBufferPointer) -> UnsafeMutablePointer<IdeviceFfiError>? in
+            guard let base = raw.bindMemory(to: UInt8.self).baseAddress else { return nil }
+            return rp_pairing_file_from_bytes(base, UInt(raw.count), &pairingHandle)
+        }
+        if let parseError {
+            let code = parseError.pointee.code
+            let message = parseError.pointee.message.map { String(cString: $0) } ?? "unknown error"
+            idevice_error_free(parseError)
+            throw "Remote Pairing pairing record read failed (\(code)): \(message)"
+        }
+        guard let rpPairing = pairingHandle else {
+            throw "Remote Pairing pairing record could not be read."
+        }
+        defer { rp_pairing_file_free(rpPairing) }
+        
+        return try await Task.detached(priority: .userInitiated) {
+            var address = sockaddr_in()
+            memset(&address, 0, MemoryLayout<sockaddr_in>.size)
+            address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+            address.sin_family = sa_family_t(AF_INET)
+            address.sin_port = CFSwapInt16HostToBig(49152)
+            guard inet_pton(AF_INET, "10.7.0.1", &address.sin_addr) == 1 else {
+                throw "Invalid LocalDevVPN peer address."
+            }
+            
             var newAdapter: AdapterHandle?
             var newHandshake: RsdHandshakeHandle?
-            
-            let result = withUnsafePointer(to: &addr) {
+            let result = withUnsafePointer(to: &address) {
                 $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { ptr in
                     tunnel_create_rppairing(
                         ptr,
                         socklen_t(MemoryLayout<sockaddr_in>.size),
                         "StosDebug",
-                        pairing,
+                        rpPairing,
                         nil,
                         nil,
                         &newAdapter,
@@ -132,18 +276,67 @@ final class DeviceManager: ObservableObject {
                     )
                 }
             }
-            
             if let result {
-                throw "Tunnel creation failed: \(result.pointee.code) \(await result.pointee.message.string)"
+                let code = result.pointee.code
+                let message = result.pointee.message.map { String(cString: $0) } ?? "unknown error"
+                idevice_error_free(result)
+                throw "Tunnel creation failed (\(code)): \(message)"
             }
-            
-            let adapter = newAdapter
-            let handshake = newHandshake
-            await MainActor.run {
-                self.adapter = adapter
-                self.handshake = handshake
+            guard let newAdapter, let newHandshake else {
+                throw "Tunnel creation returned no adapter."
             }
+            return (newAdapter, newHandshake)
         }.value
+    }
+    
+    /// Publishes the new tunnel handles on the main actor.
+    ///
+    /// Previous adapter/handshake handles are intentionally not freed here:
+    /// JIT scripts, DDI mounting and icon fetches may still be holding local
+    /// copies on other threads. The previous implementation also replaced them
+    /// without freeing; only the old heartbeat is stopped (unless it is the
+    /// same heartbeat this tunnel reuses).
+    @MainActor
+    private func installTunnel(
+        adapter: AdapterHandle,
+        handshake: RsdHandshakeHandle,
+        heartbeat: LockdownHeartbeat?,
+        route: TunnelRoute,
+        detail: String
+    ) {
+        let oldHeartbeat = self.lockdownHeartbeat
+        
+        self.adapter = adapter
+        self.handshake = handshake
+        self.lockdownHeartbeat = heartbeat
+        self.connectionRoute = route
+        self.connectionDetail = detail
+        
+        if oldHeartbeat !== heartbeat { oldHeartbeat?.stop() }
+        ConnectionLog.log("Connected via \(route.displayName)\(detail.isEmpty ? "" : " (\(detail))").")
+    }
+    
+    private func connectionFailureMessage(
+        failures: [(format: PairingRecordFormat, error: Error)],
+        record: PairingRecord
+    ) -> String {
+        var lines = ["Unable to connect to this device:"]
+        for failure in failures {
+            lines.append("• \(failure.format.displayName): \(failure.error.localizedDescription)")
+        }
+        if !record.supportsDirectNoVPN {
+            lines.append("This pairing file only contains Remote Pairing credentials. A VPN-free direct connection needs a classic lockdown pairing record (for example idevice_pair's Lockdown export, jitterbugpair, or a combined pairing file).")
+        }
+        if failures.contains(where: { failure in
+            failure.format == .lockdown
+                && (failure.error as? DirectLockdownTunnelError)?.isNoSourceCandidates == true
+        }) {
+            lines.append("Connect to Wi-Fi or enable Personal Hotspot, then try again.")
+        }
+        if record.supportsRemotePairing && failures.contains(where: { $0.format == .remotePairing }) {
+            lines.append("For the LocalDevVPN fallback, make sure LocalDevVPN is connected.")
+        }
+        return lines.joined(separator: "\n")
     }
     
     
@@ -353,12 +546,18 @@ final class DeviceManager: ObservableObject {
             let bundleID = String(cString: bidCString)
             free(bidC)
             
+            // Prefer the display name, like StikDebug's app list, so script
+            // assignments such as "Manic EMU" / "DolphiniOS" match the names
+            // users see and the names in AutoScriptAssignments.
             var appName = "Unknown"
-            if let nameNode = plist_dict_get_item(app, "CFBundleName") {
+            for key in ["CFBundleDisplayName", "CFBundleName"] {
+                guard let nameNode = plist_dict_get_item(app, key) else { continue }
                 var nameC: UnsafeMutablePointer<CChar>? = nil
                 plist_get_string_val(nameNode, &nameC)
                 if let nameCString = nameC, nameCString[0] != 0 {
                     appName = String(cString: nameCString)
+                    free(nameC)
+                    break
                 }
                 free(nameC)
             }

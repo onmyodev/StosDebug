@@ -27,10 +27,10 @@
 			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
 			membershipExceptions = (
 				Assets/Info.plist,
-				scripts/classic_geode.js,
-				scripts/classic.js,
+				scripts/Geode.js,
+				scripts/legacy.js,
 				scripts/universal.js,
-				"scripts/universal+manic.jitrpl",
+				scripts/maciOS.js,
 			);
 			target = 4E8D91592F76337600F5E970 /* StosDebug */;
 		};
@@ -41,10 +41,10 @@
 			isa = PBXFileSystemSynchronizedGroupBuildPhaseMembershipExceptionSet;
 			buildPhase = 4E7831532F77434D005DD808 /* CopyFiles */;
 			membershipExceptions = (
-				scripts/classic_geode.js,
-				scripts/classic.js,
+				scripts/Geode.js,
+				scripts/legacy.js,
 				scripts/universal.js,
-				"scripts/universal+manic.jitrpl",
+				scripts/maciOS.js,
 			);
 		};
 /* End PBXFileSystemSynchronizedGroupBuildPhaseMembershipExceptionSet section */
