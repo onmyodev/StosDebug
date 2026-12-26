@@ -237,7 +237,6 @@ xcodebuild -project StosDebug.xcodeproj -scheme StosDebug \
   -archivePath "$WORK/StosDebug.xcarchive" -derivedDataPath "$WORK/DerivedData" \
   CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
   OTHER_SWIFT_FLAGS="-disable-sandbox" \
-  EXCLUDED_SOURCE_FILE_NAMES="AppIcon.icon" \
   archive
 mkdir -p "$WORK/ipa/Payload"
 ditto "$WORK/StosDebug.xcarchive/Products/Applications/StosDebug.app" \
@@ -245,13 +244,16 @@ ditto "$WORK/StosDebug.xcarchive/Products/Applications/StosDebug.app" \
 (cd "$WORK/ipa" && zip -qry "$WORK/StosDebug-unsigned.ipa" Payload)
 ```
 
-`EXCLUDED_SOURCE_FILE_NAMES="AppIcon.icon"` skips the Icon Composer asset, whose
-compilation asks CoreSimulator for an `AssetCatalogSimulatorAgent` (not
-available in a headless sandbox). Omit it where Xcode's simulator runtime is
-usable to keep the original app icon. `OTHER_SWIFT_FLAGS="-disable-sandbox"`
-avoids Swift macro expansion failing inside a nested sandbox. The included
-`build/StosDebug-unsigned.ipa` was produced with these flags and therefore has
-no app icon; the app binary, scripts and Info.plist are the Release build.
+The default command compiles the original Icon Composer asset (`AppIcon.icon`)
+into `Assets.car`, so the Home Screen icon is included. `actool` launches
+`AssetCatalogSimulatorAgent`, which writes under `~/Library/Logs/CoreSimulator/`
+and needs a normal macOS permission context. If a restricted sandbox reports
+`Failed to launch AssetCatalogSimulatorAgent via CoreSimulator spawn`, run the
+build outside that sandbox (Full Disk Access may be needed) or add
+`EXCLUDED_SOURCE_FILE_NAMES="AppIcon.icon"` to produce an iconless build.
+`OTHER_SWIFT_FLAGS="-disable-sandbox"` avoids Swift macro expansion failing
+inside a nested sandbox. The included `build/StosDebug-unsigned.ipa` was built
+with the original icon asset.
 
 ## Credits
 
