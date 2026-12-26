@@ -181,6 +181,67 @@ mounted Developer Disk Image. Per-app script assignment (the **⋯** menu) is
 available in JIT mode; All Apps rows show `Launch with Metal HUD` or `Open App`
 instead of the script badge.
 
+## Background keep-alive and reconnect
+
+The tunnel is kept alive while StosDebug is in the background, using the same
+mechanisms as StikDebug:
+
+* **Silent Audio** (default): a looping `AVAudioEngine` plays silence in the
+  background and recovers if another app interrupts the audio session.
+* **Background Location**: low-accuracy location updates keep the app running;
+  this requires Always location permission. If denied, StosDebug falls back to
+  Silent Audio.
+
+Choose the method in Settings → **Background Keep-Alive**. Keep-alive starts
+when the tunnel connects and only runs while StosDebug is in the background.
+The old view-owned location manager (gated on TXM, recreated on SwiftUI
+re-renders, with no audio fallback) has been removed in favour of singletons
+ported from StikDebug's `BackgroundAudioManager` / `BackgroundLocationManager`.
+
+[TunnelNetworkMonitor.swift](StosDebug/Backend/TunnelNetworkMonitor.swift)
+handles recovery:
+
+* `NWPathMonitor` watches Wi-Fi/hotspot/interface changes. When the network
+  changes to a usable path, the tunnel is rebuilt with fresh source candidates
+  and a new heartbeat.
+* Returning to the foreground runs a lightweight RSD liveness check and
+  reconnects if the tunnel died while the app was suspended.
+* A periodic health check and the lockdown heartbeat's unexpected-end callback
+  also trigger a reconnect. A failed probe is confirmed with a second probe
+  before a live tunnel is torn down, and foreground/periodic probes never run
+  at the same time. A probe that merely exceeds the 4 s timeout is not counted
+  as a failure; the shared in-flight probe is reused so its late result can
+  still be used and slow FFI calls are not duplicated.
+* Reconnects are serialized and retried with backoff. A fresh direct reconnect
+  does not reuse an old, possibly dead heartbeat; old adapter/handshake handles
+  are still left unfreed because an in-flight JIT script may hold local copies.
+  Explicit Retry/Restart actions force a fresh attempt as well.
+* After a successful reconnect the app list reloads and DDI state is checked
+  automatically. A DDI operation stuck on a previous connection is superseded
+  so it cannot block the new connection's auto-mount.
+
+## Developer Disk Image
+
+DDI handling follows StikDebug's `DeveloperDiskImageService` /
+`MountingProgress` design in [DDI.swift](StosDebug/Backend/DDI.swift):
+
+* `ProductType` and `ProductVersion` are read from lockdownd. iOS up to 26.3
+  uses the personalized DDI (`Xcode_iOS_DDI_Personalized`); iOS 26.4+ (including
+  iOS 27) uses the cryptex DDI (`Xcode_iOS_DDI_Cryptex`). The cryptex
+  install/query APIs come from the upgraded idevice-ffi under
+  `StosDebug/Backend/Dependencies`.
+* DDI files are downloaded once into `Documents/DDI/<variant>/` and reused on
+  later tunnel connections and app launches; only missing files are fetched.
+  The old in-memory downloader also used a `github.com/.../blob` URL for the
+  trustcache (HTML, not the file); the persistent downloader uses raw URLs.
+* After every tunnel connection StosDebug checks whether the matching DDI is
+  already mounted and mounts it from the cache if needed. Settings → **Mount
+  DDI** remains available for manual checks and retries.
+* Mounting uses `image_mounter_mount_personalized_rsd` for personalized images
+  and `cryptex1_assets_load` + `cryptexd_install_ddi` for cryptex images. A
+  mount reported as failed is verified against the device state before an
+  error is shown.
+
 ## How the VPN-free transport works
 
 Based on the socket technique published by [zhosix/ldprobe](https://github.com/zhosix/ldprobe)
@@ -205,7 +266,9 @@ and the pairing/lockdown handling in SideStore's minimuxer:
    use). Old adapter/handshake handles are intentionally left alone because
    in-flight work (JIT scripts, DDI mounting, icon fetches) may still hold
    local copies, matching the original app's replace-without-free behaviour;
-   only the old heartbeat is stopped when it is not the reused one.
+   only the old heartbeat is stopped when it is not the reused one. The tunnel
+   supervisor's fresh reconnect (after a network change or health failure)
+   stops the old heartbeat and builds a new tunnel without reusing it.
 
 The socket dance is an independent implementation written against Darwin's
 headers; no ldprobe code is copied. The lockdownd → heartbeat →

@@ -9,6 +9,7 @@ import SwiftUI
 
 @main
 struct StosDebugApp: App {
+    @Environment(\.scenePhase) private var scenePhase
     
     init() {
         // Older builds used "forceTXM" for the same idea; carry an enabled
@@ -29,6 +30,13 @@ struct StosDebugApp: App {
     var body: some Scene {
         WindowGroup {
             ContentView()
+                .onAppear {
+                    _ = TunnelKeepAlive.shared
+                    TunnelNetworkMonitor.shared.start()
+                }
+                .onChange(of: scenePhase) { _, newPhase in
+                    TunnelNetworkMonitor.shared.handleScenePhase(newPhase)
+                }
         }
     }
 }

@@ -28,13 +28,87 @@ typealias InstallationProxyClientHandle = OpaquePointer
 typealias SpringBoardServicesClientHandle = OpaquePointer
 typealias MounterClientHandle = OpaquePointer
 
-enum DeveloperDiskImage: String {
-    case image = "https://github.com/doronz88/DeveloperDiskImage/raw/refs/heads/main/PersonalizedImages/Xcode_iOS_DDI_Personalized/Image.dmg"
-    case imagetrustcache = "https://github.com/doronz88/DeveloperDiskImage/blob/main/PersonalizedImages/Xcode_iOS_DDI_Personalized/Image.dmg.trustcache"
-    case buildManifest = "https://github.com/doronz88/DeveloperDiskImage/raw/refs/heads/main/PersonalizedImages/Xcode_iOS_DDI_Personalized/BuildManifest.plist"
+nonisolated final class HealthProbeGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var finished = false
+
+    func claim() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if finished { return false }
+        finished = true
+        return true
+    }
 }
 
+nonisolated private func probeTunnelHealth(adapter: AdapterHandle, handshake: RsdHandshakeHandle) -> Bool {
+    var lockdownClient: LockdowndClientHandle?
+    if let error = lockdownd_connect_rsd(adapter, handshake, &lockdownClient) {
+        idevice_error_free(error)
+        return false
+    }
+    guard let lockdownClient else { return false }
+    defer { lockdownd_client_free(lockdownClient) }
+    var value: plist_t?
+    if let error = lockdownd_get_value(lockdownClient, "ProductVersion", nil, &value) {
+        idevice_error_free(error)
+        return false
+    }
+    if let value { plist_free(value) }
+    return true
+}
 
+nonisolated enum TunnelHealthProbeOutcome: Sendable {
+    case healthy
+    case failed
+    case timedOut
+}
+
+/// One in-flight liveness probe. Multiple `checkTunnelHealth` calls for the
+/// same connection share this probe, so a timed-out-but-still-running FFI call
+/// is never duplicated and its late result can still be observed.
+nonisolated final class TunnelHealthProbe: @unchecked Sendable {
+    let connectionID: UUID
+    private let lock = NSLock()
+    private var result: Bool?
+    private var waiters: [UUID: @Sendable (Bool) -> Void] = [:]
+
+    init(connectionID: UUID) {
+        self.connectionID = connectionID
+    }
+
+    func addWaiter(_ id: UUID, _ handler: @escaping @Sendable (Bool) -> Void) {
+        lock.lock()
+        if let result {
+            lock.unlock()
+            handler(result)
+        } else {
+            waiters[id] = handler
+            lock.unlock()
+        }
+    }
+
+    func removeWaiter(_ id: UUID) {
+        lock.lock()
+        waiters.removeValue(forKey: id)
+        lock.unlock()
+    }
+
+    func finish(_ value: Bool) {
+        lock.lock()
+        if result != nil {
+            lock.unlock()
+            return
+        }
+        result = value
+        let handlers = Array(waiters.values)
+        waiters.removeAll()
+        lock.unlock()
+        for handler in handlers {
+            handler(value)
+        }
+    }
+}
 
 final class DeviceManager: ObservableObject {
     static let shared = DeviceManager()
@@ -58,44 +132,247 @@ final class DeviceManager: ObservableObject {
     /// How the current tunnel was established, shown in Settings.
     @Published var connectionRoute: TunnelRoute?
     @Published var connectionDetail: String = ""
+    /// A new identity for every successful tunnel; views reload app lists and
+    /// DDI state is checked per connection.
+    @Published private(set) var connectionID: UUID?
+    @Published private(set) var isTunnelConnecting = false
+    private(set) var tunnelDesired = false
     
-    @Published var checkMounted: Task<Void, Never>? = nil
+    private struct ConnectionRequest {
+        let forceFresh: Bool
+        let automatic: Bool
+        let reason: String
+        let continuation: CheckedContinuation<Result<Void, Error>, Never>
+    }
+    private var connectionQueue: [ConnectionRequest] = []
+    private var connectionWorker: Task<Void, Never>?
+    private var activeConnectionRequest: ConnectionRequest?
+    private var pendingRestartEnqueue = false
+    private var lastConnectionResult: Result<Void, Error>?
+    private var reconnectRetryCount = 0
+    private var reconnectRetryTask: Task<Void, Never>?
+    private var healthProbe: TunnelHealthProbe?
+    private var healthProbeConnectionID: UUID?
+    
     @Published var isMounted: DeviceError = .none
-    
-    @Published var mountTask: Task<Void, Never>? = nil
     @Published var isMounting: DeviceError = .none
+    private var ddiTask: Task<Void, Never>?
+    private var ddiOperationID: UUID?
+    private var ddiOperationConnectionID: UUID?
+    private var ddiMountedConnectionID: UUID?
+    private var ddiPendingAutoMount = false
     
+    // MARK: - Developer Disk Image
+    
+    private enum DDIOperation {
+        case check(mountIfNeeded: Bool)
+        case mount
+    }
+    
+    /// Manually mounts (or checks) the DDI, e.g. from Settings → Mount DDI.
     func runMountDDI(_ check: Bool = false) {
-        if check && isMounting == .success {
+        if check && isMounted == .success {
+            return
+        }
+        startDDIOperation(.mount)
+    }
+    
+    /// Checks whether the correct DDI is mounted; optionally mounts it from the
+    /// persistent cache. Called after every tunnel connection.
+    func runCheckMounted(mountIfNeeded: Bool = false) {
+        startDDIOperation(.check(mountIfNeeded: mountIfNeeded))
+    }
+    
+    private func startDDIOperation(_ operation: DDIOperation) {
+        guard let adapter, let handshake, let connectionID else {
+            if case .check = operation {
+                isMounted = .none
+                isMounting = .none
+            } else {
+                let message = L10n.string("Tunnel is not connected.")
+                isMounted = .failure(issue: message)
+                isMounting = .failure(issue: message)
+            }
             return
         }
         
-        mountTask?.cancel()
-        mountTask = Task {
-            await MainActor.run {
-                isMounting = .loading
+        if ddiTask != nil, ddiOperationConnectionID == connectionID {
+            switch operation {
+            case .mount:
+                ddiPendingAutoMount = true
+            case .check(let mountIfNeeded) where mountIfNeeded:
+                ddiPendingAutoMount = true
+            default:
+                break
             }
-            do {
-                try await mountPersonalDDI(
-                    imagePath: DeveloperDiskImage.image.rawValue,
-                    trustcachePath: DeveloperDiskImage.imagetrustcache.rawValue,
-                    manifestPath: DeveloperDiskImage.buildManifest.rawValue
-                )
-                await MainActor.run {
-                    isMounting = .success
-                }
-                
-                runCheckMounted()
-            } catch {
-                await MainActor.run {
-                    isMounting = .failure(issue: error.localizedDescription)
-                }
-            }
+            return
         }
+        if ddiTask != nil {
+            // A previous connection's operation is still blocked on a dead RSD
+            // socket. Let the new connection's operation run instead; the old
+            // task checks its operation ID before touching any state.
+            ConnectionLog.log("DDI: superseding an operation from a previous connection.")
+        }
+
+        if case .check = operation, isMounted == .success, ddiMountedConnectionID == connectionID {
+            return
+        }
+        
+        switch operation {
+        case .check:
+            isMounted = .loading
+            isMounting = .loading
+        case .mount:
+            isMounting = .loading
+        }
+        
+        let operationID = UUID()
+        ddiOperationID = operationID
+        ddiOperationConnectionID = connectionID
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.performDDIOperation(
+                operation,
+                adapter: adapter,
+                handshake: handshake,
+                connectionID: connectionID,
+                operationID: operationID
+            )
+        }
+        ddiTask = task
+    }
+    
+    private func performDDIOperation(
+        _ operation: DDIOperation,
+        adapter: AdapterHandle,
+        handshake: RsdHandshakeHandle,
+        connectionID: UUID,
+        operationID: UUID
+    ) async {
+        let mountIfNeeded: Bool
+        switch operation {
+        case .check(let shouldMount):
+            mountIfNeeded = shouldMount
+        case .mount:
+            mountIfNeeded = true
+        }
+        
+        guard isCurrentDDIOperation(operationID, connectionID: connectionID) else {
+            finishDDIOperation(connectionID: connectionID, operationID: operationID)
+            return
+        }
+        
+        do {
+            let variant = try await Task.detached(priority: .utility) {
+                try DDIBridge.resolveVariant(adapter: adapter, handshake: handshake)
+            }.value
+            guard isCurrentDDIOperation(operationID, connectionID: connectionID) else {
+                finishDDIOperation(connectionID: connectionID, operationID: operationID)
+                return
+            }
+            ConnectionLog.log("DDI: target \(variant.rawValue) (\(variant.usesCryptex ? "cryptex" : "personalized")).")
+            
+            let mounted = try await Task.detached(priority: .utility) {
+                try DDIBridge.isMounted(variant: variant, adapter: adapter, handshake: handshake)
+            }.value
+            guard isCurrentDDIOperation(operationID, connectionID: connectionID) else {
+                finishDDIOperation(connectionID: connectionID, operationID: operationID)
+                return
+            }
+            
+            if mounted {
+                self.isMounted = .success
+                self.isMounting = .success
+                self.ddiMountedConnectionID = connectionID
+                finishDDIOperation(connectionID: connectionID, operationID: operationID)
+                return
+            }
+            
+            self.isMounted = .notMounted
+            guard mountIfNeeded else {
+                self.isMounting = .none
+                finishDDIOperation(connectionID: connectionID, operationID: operationID)
+                return
+            }
+            
+            if case .check = operation {
+                self.isMounted = .loading
+            }
+            self.isMounting = .loading
+            
+            let directory = try await DeveloperDiskImageStore.shared.withFiles(for: variant)
+            guard isCurrentDDIOperation(operationID, connectionID: connectionID) else {
+                finishDDIOperation(connectionID: connectionID, operationID: operationID)
+                return
+            }
+            
+            do {
+                try await Task.detached(priority: .utility) {
+                    try DDIBridge.mount(
+                        variant: variant,
+                        directory: directory,
+                        adapter: adapter,
+                        handshake: handshake
+                    )
+                }.value
+            } catch {
+                // A mount can report an error after the image was actually
+                // installed; verify the device state before failing.
+                let nowMounted = (try? await Task.detached(priority: .utility) {
+                    try DDIBridge.isMounted(variant: variant, adapter: adapter, handshake: handshake)
+                }.value) ?? false
+                guard nowMounted else { throw error }
+            }
+            
+            guard isCurrentDDIOperation(operationID, connectionID: connectionID) else {
+                finishDDIOperation(connectionID: connectionID, operationID: operationID)
+                return
+            }
+            self.isMounted = .success
+            self.isMounting = .success
+            self.ddiMountedConnectionID = connectionID
+            ConnectionLog.log("DDI: \(variant.rawValue) mounted successfully.")
+            finishDDIOperation(connectionID: connectionID, operationID: operationID)
+        } catch {
+            guard isCurrentDDIOperation(operationID, connectionID: connectionID) else {
+                finishDDIOperation(connectionID: connectionID, operationID: operationID)
+                return
+            }
+            let message = error.localizedDescription
+            ConnectionLog.log("DDI: failed: \(message)")
+            self.isMounting = .failure(issue: message)
+            self.isMounted = .failure(issue: message)
+            finishDDIOperation(connectionID: connectionID, operationID: operationID)
+        }
+    }
+    
+    private func isCurrentDDIOperation(_ operationID: UUID, connectionID: UUID) -> Bool {
+        ddiOperationID == operationID && self.connectionID == connectionID
+    }
+    
+    private func finishDDIOperation(connectionID: UUID, operationID: UUID) {
+        guard ddiOperationID == operationID else { return }
+        ddiTask = nil
+        ddiOperationID = nil
+        ddiOperationConnectionID = nil
+        if ddiPendingAutoMount || (connectionID != self.connectionID && self.connectionID != nil) {
+            ddiPendingAutoMount = false
+            runCheckMounted(mountIfNeeded: true)
+        }
+    }
+    
+    private func resetDDIStateForNewConnection() {
+        isMounted = .none
+        isMounting = .none
+        ddiMountedConnectionID = nil
+        ddiPendingAutoMount = false
     }
     
     /// Human-readable description of the current transport for Settings.
     var connectionStatusText: String {
+        if isTunnelConnecting {
+            return connectionRoute == nil ? L10n.string("Connecting…") : L10n.string("Reconnecting…")
+        }
         guard let connectionRoute else { return L10n.string("Not connected") }
         return connectionDetail.isEmpty
             ? connectionRoute.displayName
@@ -130,14 +407,200 @@ final class DeviceManager: ObservableObject {
         }
     }
     
-    /// Connects to the device.
+    /// Connects to the device (manual start / Retry from the UI).
     ///
     /// A pairing file that contains a classic lockdown record is tried through
     /// the VPN-free direct transport first (unless "Prefer LocalDevVPN" is on).
     /// Remote Pairing records use the original LocalDevVPN tunnel
     /// (`tunnel_create_rppairing` to 10.7.0.1:49152).
+    ///
+    /// - Parameter forceFresh: explicit Retry/Restart actions rebuild the
+    ///   tunnel with new source candidates and a fresh heartbeat instead of
+    ///   reusing the current one. This is what repairs a tunnel after a network
+    ///   change when the old heartbeat still looks alive but is actually stale.
     @MainActor
-    func setupTunnel() async throws {
+    func setupTunnel(forceFresh: Bool = false) async throws {
+        tunnelDesired = true
+        reconnectRetryTask?.cancel()
+        reconnectRetryTask = nil
+
+        if !forceFresh, connectionWorker != nil {
+            // Join the connection attempt(s) already queued or in flight
+            // instead of adding a redundant reconnect. If that join fails, any
+            // automatic retry it scheduled is left untouched.
+            var joinedResult: Result<Void, Error>?
+            while let worker = connectionWorker {
+                await worker.value
+                joinedResult = lastConnectionResult
+            }
+            if let joinedResult {
+                try joinedResult.get()
+                return
+            }
+        }
+
+        let result = await enqueueConnection(
+            forceFresh: forceFresh,
+            automatic: false,
+            reason: forceFresh ? "manual restart" : "manual start"
+        )
+        try result.get()
+    }
+
+    /// Requests a fresh tunnel after a network change, foreground return,
+    /// failed health check or a heartbeat that ended unexpectedly. The request
+    /// is retried with backoff while the tunnel is still wanted.
+    @MainActor
+    func restartTunnel(reason: String) {
+        tunnelDesired = true
+        reconnectRetryCount = 0
+        reconnectRetryTask?.cancel()
+        reconnectRetryTask = nil
+        ConnectionLog.log("Tunnel restart requested: \(reason)")
+
+        let hasQueuedAutomaticRestart = connectionQueue.contains { $0.forceFresh && $0.automatic }
+        let hasActiveAutomaticRestart = activeConnectionRequest?.forceFresh == true
+            && activeConnectionRequest?.automatic == true
+        if pendingRestartEnqueue || hasQueuedAutomaticRestart || hasActiveAutomaticRestart {
+            ConnectionLog.log("Tunnel restart already queued or running; skipping duplicate.")
+            return
+        }
+        // Enqueue synchronously relative to other restart requests by marking
+        // the pending flag here; the actual enqueue happens on the main actor.
+        pendingRestartEnqueue = true
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            self.pendingRestartEnqueue = false
+            if self.connectionQueue.contains(where: { $0.forceFresh && $0.automatic })
+                || (self.activeConnectionRequest?.forceFresh == true
+                    && self.activeConnectionRequest?.automatic == true) {
+                return
+            }
+            _ = await self.enqueueConnection(forceFresh: true, automatic: true, reason: reason)
+        }
+    }
+
+    @MainActor
+    private func enqueueConnection(
+        forceFresh: Bool,
+        automatic: Bool,
+        reason: String
+    ) async -> Result<Void, Error> {
+        tunnelDesired = true
+        return await withCheckedContinuation { continuation in
+            connectionQueue.append(
+                ConnectionRequest(
+                    forceFresh: forceFresh,
+                    automatic: automatic,
+                    reason: reason,
+                    continuation: continuation
+                )
+            )
+            if connectionWorker == nil {
+                startConnectionWorker()
+            }
+        }
+    }
+
+    private func startConnectionWorker() {
+        isTunnelConnecting = true
+        let worker = Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.runConnectionQueue()
+        }
+        connectionWorker = worker
+    }
+
+    /// The only place that runs `performSetup`. Requests are queued so a
+    /// second Retry/Restart call can never run a connection attempt alongside
+    /// the first one.
+    private func runConnectionQueue() async {
+        var sawAutomaticFailure = false
+        var lastRequestFailedWithNoTunnel = false
+        while !connectionQueue.isEmpty {
+            let request = connectionQueue.removeFirst()
+            activeConnectionRequest = request
+            ConnectionLog.log("Tunnel attempt: \(request.reason)\(request.forceFresh ? " (fresh)" : "").")
+
+            let result: Result<Void, Error>
+            do {
+                try await performSetup(forceFresh: request.forceFresh)
+                result = .success(())
+            } catch {
+                result = .failure(error)
+            }
+
+            switch result {
+            case .success:
+                reconnectRetryCount = 0
+                reconnectRetryTask?.cancel()
+                reconnectRetryTask = nil
+                sawAutomaticFailure = false
+                lastRequestFailedWithNoTunnel = false
+            case .failure(let error):
+                ConnectionLog.log("Tunnel \(request.forceFresh ? "reconnect" : "connection") failed: \(error.localizedDescription)")
+                if connectionRoute == nil {
+                    resetDDIStateForNewConnection()
+                    isMounted = .failure(issue: error.localizedDescription)
+                    lastRequestFailedWithNoTunnel = true
+                } else {
+                    lastRequestFailedWithNoTunnel = false
+                }
+                if request.automatic {
+                    sawAutomaticFailure = true
+                }
+            }
+
+            lastConnectionResult = result
+            activeConnectionRequest = nil
+            request.continuation.resume(returning: result)
+        }
+
+        isTunnelConnecting = false
+        connectionWorker = nil
+
+        if sawAutomaticFailure, tunnelDesired, adapter == nil, connectionID == nil {
+            scheduleReconnectRetry()
+        } else if lastRequestFailedWithNoTunnel, connectionRoute == nil {
+            TunnelKeepAlive.shared.tunnelDidDisconnect()
+        }
+    }
+
+    private func scheduleReconnectRetry() {
+        guard connectionWorker == nil,
+              connectionQueue.isEmpty,
+              tunnelDesired,
+              adapter == nil,
+              connectionID == nil else { return }
+        if reconnectRetryCount >= 5 {
+            ConnectionLog.log("Auto-reconnect: giving up after 5 attempts; waiting for the next network or foreground change.")
+            reconnectRetryCount = 0
+            TunnelKeepAlive.shared.tunnelDidDisconnect()
+            return
+        }
+
+        let delay = min(2.0 * pow(2.0, Double(reconnectRetryCount)), 30.0)
+        reconnectRetryCount += 1
+        reconnectRetryTask?.cancel()
+        reconnectRetryTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            guard !Task.isCancelled else { return }
+            guard let self,
+                  self.tunnelDesired,
+                  self.adapter == nil,
+                  self.connectionWorker == nil,
+                  self.connectionQueue.isEmpty else { return }
+            ConnectionLog.log("Auto-reconnect: retrying after \(Int(delay)) s (attempt \(self.reconnectRetryCount)).")
+            _ = await self.enqueueConnection(
+                forceFresh: true,
+                automatic: true,
+                reason: "automatic retry \(self.reconnectRetryCount)"
+            )
+        }
+    }
+
+    @MainActor
+    private func performSetup(forceFresh: Bool) async throws {
         resolvePairingFileURL()
         if let cPath = strdup(URL.documentsDirectory.appendingPathComponent("idevice_log.txt").path) {
             idevice_init_logger(Debug, Debug, cPath)
@@ -167,9 +630,27 @@ final class DeviceManager: ObservableObject {
         // alone instead of tearing it down.
         let previousRoute = connectionRoute
         let previousHeartbeat = lockdownHeartbeat
-        let heartbeatToReuse: LockdownHeartbeat? = previousHeartbeat?.isAnswering == true
-            ? previousHeartbeat
-            : nil
+        let heartbeatToReuse: LockdownHeartbeat?
+
+        if forceFresh {
+            // The network changed or the old tunnel is known to be dead: do
+            // not reuse a possibly stale heartbeat and mark the old connection
+            // unusable before trying the new route.
+            ConnectionLog.log("Fresh reconnect: dropping previous tunnel state.")
+            lockdownHeartbeat = nil
+            previousHeartbeat?.stop()
+            adapter = nil
+            handshake = nil
+            connectionRoute = nil
+            connectionDetail = ""
+            connectionID = nil
+            resetDDIStateForNewConnection()
+            heartbeatToReuse = nil
+        } else {
+            heartbeatToReuse = previousHeartbeat?.isAnswering == true
+                ? previousHeartbeat
+                : nil
+        }
         
         var failures: [(format: PairingRecordFormat, error: Error)] = []
         for format in order {
@@ -216,16 +697,19 @@ final class DeviceManager: ObservableObject {
         // attempt replaced it), its adapter/handshake can no longer work. Stop
         // claiming to be connected; the handles themselves are left alone
         // because an in-flight JIT session may still hold local copies.
-        if previousRoute == .directNoVPN,
+        if !forceFresh,
+           previousRoute == .directNoVPN,
            previousHeartbeat?.isAnswering != true,
            connectionRoute == .directNoVPN,
            lockdownHeartbeat === previousHeartbeat {
+            lockdownHeartbeat = nil
             previousHeartbeat?.stop()
             adapter = nil
             handshake = nil
-            lockdownHeartbeat = nil
             connectionRoute = nil
             connectionDetail = ""
+            connectionID = nil
+            resetDDIStateForNewConnection()
             ConnectionLog.log("Cleared stale direct connection state after a failed reconnect.")
         }
         
@@ -305,15 +789,87 @@ final class DeviceManager: ObservableObject {
         detail: String
     ) {
         let oldHeartbeat = self.lockdownHeartbeat
+        let newConnectionID = UUID()
         
         self.adapter = adapter
         self.handshake = handshake
         self.lockdownHeartbeat = heartbeat
         self.connectionRoute = route
         self.connectionDetail = detail
+        self.connectionID = newConnectionID
+        self.tunnelDesired = true
+        self.reconnectRetryCount = 0
+        self.reconnectRetryTask?.cancel()
+        self.reconnectRetryTask = nil
         
         if oldHeartbeat !== heartbeat { oldHeartbeat?.stop() }
+        if let heartbeat {
+            heartbeat.setOnEnded { [weak self, weak heartbeat] reason in
+                Task { @MainActor [weak self, weak heartbeat] in
+                    guard let self, let heartbeat, self.lockdownHeartbeat === heartbeat else { return }
+                    ConnectionLog.log("Heartbeat ended unexpectedly (\(reason)); restarting tunnel.")
+                    self.restartTunnel(reason: "heartbeat ended")
+                }
+            }
+        }
+        
+        TunnelKeepAlive.shared.tunnelDidConnect()
+        resetDDIStateForNewConnection()
         ConnectionLog.log("Connected via \(route.displayName)\(detail.isEmpty ? "" : " (\(detail))").")
+        runCheckMounted(mountIfNeeded: true)
+    }
+    
+    /// Lightweight RSD liveness probe used by the tunnel supervisor. Runs off
+    /// the main actor and times out so a dead socket cannot stall the monitor.
+    func checkTunnelHealth(timeout: TimeInterval = 4) async -> TunnelHealthProbeOutcome {
+        guard let adapter, let handshake, let connectionID else { return .failed }
+
+        let probe: TunnelHealthProbe
+        if let existing = healthProbe, healthProbeConnectionID == connectionID {
+            probe = existing
+        } else {
+            let newProbe = TunnelHealthProbe(connectionID: connectionID)
+            healthProbe = newProbe
+            healthProbeConnectionID = connectionID
+            // Unstructured on purpose: a blocked FFI probe must not keep the
+            // timeout path waiting for it, and its late result is observed by
+            // a later call through the shared probe handle.
+            DispatchQueue.global(qos: .utility).async {
+                let healthy = probeTunnelHealth(adapter: adapter, handshake: handshake)
+                newProbe.finish(healthy)
+            }
+            probe = newProbe
+        }
+
+        guard let completed = await waitForHealthProbe(probe, timeout: timeout) else {
+            // Keep the in-flight probe for the next call; a slow healthy probe
+            // must not be reported as a failure.
+            return .timedOut
+        }
+        if healthProbe === probe {
+            healthProbe = nil
+            healthProbeConnectionID = nil
+        }
+        return completed ? .healthy : .failed
+    }
+
+    private func waitForHealthProbe(_ probe: TunnelHealthProbe, timeout: TimeInterval) async -> Bool? {
+        let waiterID = UUID()
+        return await withCheckedContinuation { (continuation: CheckedContinuation<Bool?, Never>) in
+            let gate = HealthProbeGate()
+            let finish: @Sendable (Bool?) -> Void = { value in
+                if gate.claim() {
+                    continuation.resume(returning: value)
+                }
+            }
+            probe.addWaiter(waiterID) { value in
+                finish(value)
+            }
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeout) {
+                probe.removeWaiter(waiterID)
+                finish(nil)
+            }
+        }
     }
     
     private func connectionFailureMessage(
@@ -686,152 +1242,7 @@ final class DeviceManager: ObservableObject {
         }.value
     }
     
-    func isMounted() async throws -> Bool {
-        var mounterClient: MounterClientHandle?
-        var err = image_mounter_connect_rsd(adapter, handshake, &mounterClient)
-        
-        if let err {
-            throw err.pointee.message.string
-        }
-        
-        var devices: UnsafeMutablePointer<plist_t?>? = nil
-        var deviceLength: size_t = 0
-        
-        err = image_mounter_copy_devices(mounterClient, &devices, &deviceLength)
-        if let err {
-            throw err.pointee.message.string
-        }
-        
-        if let devicesPointer = devices {
-            for i in 0..<Int(deviceLength) {
-                if let device = devicesPointer[i] {
-                    plist_free(device)
-                }
-            }
-        }
-        
-        idevice_data_free(devices, UInt(deviceLength * MemoryLayout<UnsafeMutablePointer<plist_t>>.size))
-        image_mounter_free(mounterClient)
-        
-        return deviceLength > 0
-    }
-    
-    func downloadDataAsync(from urlString: String) async throws -> Data {
-        guard let url = URL(string: urlString) else {
-            throw NSError(domain: "InvalidURL", code: 0)
-        }
-        
-        var request = URLRequest(url: url)
-        request.cachePolicy = .useProtocolCachePolicy
-        
-        let (data, response) = try await URLSession.shared.data(for: request)
-        
-        if let http = response as? HTTPURLResponse {
-            print("Status:", http.statusCode)
-        }
-        
-        return data
-    }
-    
-    func runCheckMounted(mountIfNeeded: Bool = false) {
-        checkMounted?.cancel()
-        checkMounted = Task {
-            do {
-                await MainActor.run {
-                    isMounted = .loading
-                }
-                let mounted = try await DeviceManager.shared.isMounted()
-                await MainActor.run {
-                    isMounted = mounted ? .success : .notMounted
-                }
-                
-                if mountIfNeeded && !mounted {
-                    runMountDDI()
-                }
-            } catch {
-                await MainActor.run {
-                    isMounted = .failure(issue: error.localizedDescription)
-                }
-            }
-        }
-    }
-    
-    func mountPersonalDDI(
-        imagePath: String,
-        trustcachePath: String,
-        manifestPath: String
-    ) async throws {
-        let image = try await downloadDataAsync(from: imagePath)
-        let trustcache = try await downloadDataAsync(from: trustcachePath)
-        let buildManifest = try await downloadDataAsync(from: manifestPath)
-        
-        var lockdownClient: LockdowndClientHandle?
-        var err = lockdownd_connect_rsd(adapter, handshake, &lockdownClient)
-        if let err {
-            throw err.pointee.message.string
-        }
-        
-        var uniqueChipIdPlist: plist_t?
-        err = lockdownd_get_value(lockdownClient, "UniqueChipID", nil, &uniqueChipIdPlist)
-        if let err {
-            throw err.pointee.message.string
-        }
-        
-        
-        var uniqueChipId: UInt64 = 0
-        plist_get_uint_val(uniqueChipIdPlist, &uniqueChipId)
-        
-        
-        var mounterClient: MounterClientHandle?
-        err = image_mounter_connect_rsd(adapter, handshake, &mounterClient)
-        if let err {
-            throw err.pointee.message.string
-        }
-        
-        defer {
-            image_mounter_free(mounterClient)
-            lockdownd_client_free(lockdownClient)
-        }
-        
-        let adapter = adapter
-        let handshake = handshake
-        try await Task.detached {
-            return await withUnsafeBytes(of: image, trustcache, buildManifest) { unsafePointer in
-                image_mounter_mount_personalized_rsd(
-                    mounterClient,
-                    adapter,
-                    handshake,
-                    unsafePointer[0].uint8Pointer,
-                    image.count,
-                    unsafePointer[1].uint8Pointer,
-                    trustcache.count,
-                    unsafePointer[2].uint8Pointer,
-                    buildManifest.count,
-                    nil, uniqueChipId)
-                
-            }
-        }.value
-        
-        if let err {
-            throw err.pointee.message.string
-        }
-    }
-    
-    
-
 }
-
-func withUnsafeBytes<R>(
-    of buffers: Data...,
-    body: ([UnsafeRawBufferPointer]) throws -> R
-) rethrows -> R {
-    func open(_ remaining: ArraySlice<Data>, _ ptrs: [UnsafeRawBufferPointer]) throws -> R {
-        guard let head = remaining.first else { return try body(ptrs) }
-        return try head.withUnsafeBytes { try open(remaining.dropFirst(), ptrs + [$0]) }
-    }
-    return try open(buffers[...], [])
-}
-
 
 struct SideApp: Codable, Identifiable, Equatable {
     var id: String { bundleIdentifier }

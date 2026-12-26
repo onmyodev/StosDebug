@@ -154,6 +154,23 @@
         }
       }
     },
+    "DDI files are cached in Documents/DDI and reused across launches. StosDebug selects the personalized or cryptex image for the connected device and mounts it automatically after each tunnel connection.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "DDI files are cached in Documents/DDI and reused across launches. StosDebug selects the personalized or cryptex image for the connected device and mounts it automatically after each tunnel connection."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "DDI 文件会缓存到 Documents/DDI 并在后续启动中复用。StosDebug 会根据所连接的设备选择个性化或 Cryptex 镜像，并在每次隧道连接后自动挂载。"
+          }
+        }
+      }
+    },
     "Always Runs Scripts": {
       "extractionState": "manual",
       "localizations": {
@@ -405,6 +422,108 @@
           "stringUnit": {
             "state": "translated",
             "value": "关闭时，只要配对文件包含经典 lockdown 记录，StosDebug 会优先尝试免 VPN 直连；这需要 Wi-Fi 或个人热点。如果直连失败，或配对文件仅包含 Remote Pairing 凭据，则会回退到 LocalDevVPN。更改此设置后请重启隧道。"
+          }
+        }
+      }
+    },
+    "Background Keep-Alive": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Background Keep-Alive"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "后台保活"
+          }
+        }
+      }
+    },
+    "Silent Audio": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Silent Audio"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "静音音频"
+          }
+        }
+      }
+    },
+    "Uses silent audio to keep the tunnel running while StosDebug is in the background.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Uses silent audio to keep the tunnel running while StosDebug is in the background."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在 StosDebug 进入后台时使用静音音频保持隧道运行。"
+          }
+        }
+      }
+    },
+    "Background Location": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Background Location"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "后台定位"
+          }
+        }
+      }
+    },
+    "Uses low-accuracy location updates to keep the tunnel running while StosDebug is in the background.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Uses low-accuracy location updates to keep the tunnel running while StosDebug is in the background."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在 StosDebug 进入后台时使用低精度定位更新保持隧道运行。"
+          }
+        }
+      }
+    },
+    "Keep-alive starts when the tunnel connects and is used only while StosDebug is in the background. Background Location needs Always permission; if it is denied, StosDebug falls back to Silent Audio.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keep-alive starts when the tunnel connects and is used only while StosDebug is in the background. Background Location needs Always permission; if it is denied, StosDebug falls back to Silent Audio."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "隧道连接后自动启用保活，仅在 StosDebug 进入后台时生效。后台定位需要“始终”权限；如果被拒绝，将回退到静音音频。"
           }
         }
       }
@@ -1204,6 +1323,312 @@
           "stringUnit": {
             "state": "translated",
             "value": "直连（免 VPN）"
+          }
+        }
+      }
+    },
+    "This device type does not have a supported developer disk image.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This device type does not have a supported developer disk image."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此设备类型没有受支持的开发者磁盘映像。"
+          }
+        }
+      }
+    },
+    "Could not determine the target device's OS version.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not determine the target device's OS version."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法确定目标设备的系统版本。"
+          }
+        }
+      }
+    },
+    "Could not determine the target device's product type.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not determine the target device's product type."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法确定目标设备的机型标识。"
+          }
+        }
+      }
+    },
+    "The DDI server returned an invalid response.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The DDI server returned an invalid response."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "DDI 服务器返回了无效响应。"
+          }
+        }
+      }
+    },
+    "The DDI server returned HTTP %@.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The DDI server returned HTTP %@."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "DDI 服务器返回了 HTTP %@。"
+          }
+        }
+      }
+    },
+    "The cached DDI is missing %@.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The cached DDI is missing %@."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "缓存的 DDI 缺少 %@。"
+          }
+        }
+      }
+    },
+    "Tunnel is not connected.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tunnel is not connected."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "隧道尚未连接。"
+          }
+        }
+      }
+    },
+    "DDI cryptex assets were not loaded.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "DDI cryptex assets were not loaded."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未能加载 DDI Cryptex 资源。"
+          }
+        }
+      }
+    },
+    "Failed to connect to lockdownd": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Failed to connect to lockdownd"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连接 lockdownd 失败"
+          }
+        }
+      }
+    },
+    "Failed to query %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Failed to query %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查询 %@ 失败"
+          }
+        }
+      }
+    },
+    "Failed to query installed DDI cryptex": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Failed to query installed DDI cryptex"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查询已安装的 DDI Cryptex 失败"
+          }
+        }
+      }
+    },
+    "Failed to connect to image mounter": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Failed to connect to image mounter"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连接 image mounter 失败"
+          }
+        }
+      }
+    },
+    "Failed to fetch mounted devices": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Failed to fetch mounted devices"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "获取已挂载设备失败"
+          }
+        }
+      }
+    },
+    "Failed to load DDI cryptex assets": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Failed to load DDI cryptex assets"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "加载 DDI Cryptex 资源失败"
+          }
+        }
+      }
+    },
+    "Failed to install DDI cryptex": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Failed to install DDI cryptex"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "安装 DDI Cryptex 失败"
+          }
+        }
+      }
+    },
+    "Failed to mount personalized DDI": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Failed to mount personalized DDI"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "挂载个性化 DDI 失败"
+          }
+        }
+      }
+    },
+    "Failed to query UniqueChipID": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Failed to query UniqueChipID"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查询 UniqueChipID 失败"
+          }
+        }
+      }
+    },
+    "Reconnecting…": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reconnecting…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在重新连接…"
           }
         }
       }

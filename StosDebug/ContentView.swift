@@ -8,7 +8,6 @@
 import SwiftUI
 import UniformTypeIdentifiers
 import UIKit
-import CoreLocation
 
 
 struct ContentView: View {
@@ -127,18 +126,18 @@ struct AppView: View {
     @State var logs: [String] = []
     @Binding var showingScript: Bool
     @Binding var isMounted: DeviceError  // Updated to DeviceError
-    @State private var mountTask: Task<Void, Never>?
     @State private var isLoadingApps: Bool = false
     @State private var scriptAssignments: [String: String] = ScriptLibrary.assignmentMap()
     @State private var scriptPickerApp: SideApp?
     @State private var mode: AppsMode = .jit
     @State private var searchText: String = ""
     @State private var hasAttemptedStart = false
+    @State private var loadedConnectionID: UUID?
+    @State private var appLoadGeneration = 0
     @AppStorage("metalHUDEnabled") private var metalHUDEnabled = false
     @ObservedObject private var languageManager = LanguageManager.shared
     
-    let locationDelegate = LocationDelegate()
-    let deviceManager = DeviceManager.shared
+    @ObservedObject private var deviceManager = DeviceManager.shared
     
     private var sourceApps: [SideApp] {
         mode == .jit ? apps : allApps
@@ -239,10 +238,12 @@ struct AppView: View {
         .onReceive(NotificationCenter.default.publisher(for: .scriptLibraryChanged)) { _ in
             scriptAssignments = ScriptLibrary.assignmentMap()
         }
+        .onChange(of: deviceManager.connectionID) { _, newID in
+            guard let newID, newID != loadedConnectionID else { return }
+            loadApps()
+        }
         .onAppear() {
             if FileManager.default.fileExists(atPath: deviceManager.pairingFileURL.path) {
-                locationDelegate.start()
-                
                 startTunnel()
             } else {
                 FileImporterManager.shared.importFiles(types: [.item], allowMultiple: false) { result in
@@ -265,8 +266,6 @@ struct AppView: View {
                         }
                         
                     
-                        locationDelegate.start()
-                        
                         startTunnel()
                     case .failure:
                         break
@@ -278,7 +277,13 @@ struct AppView: View {
     
     @ViewBuilder
     private var emptyState: some View {
-        if isLoadingApps && sourceApps.isEmpty {
+        if deviceManager.isTunnelConnecting && sourceApps.isEmpty {
+            VStack(spacing: 12) {
+                ProgressView()
+                Text("Connecting…")
+                    .foregroundStyle(.secondary)
+            }
+        } else if isLoadingApps && sourceApps.isEmpty {
             VStack(spacing: 12) {
                 ProgressView()
                 Text("Connecting…")
@@ -293,7 +298,7 @@ struct AppView: View {
                     .multilineTextAlignment(.center)
                     .foregroundStyle(.secondary)
                     .padding(.horizontal)
-                Button("Retry") { startTunnel() }
+                Button("Retry") { startTunnel(forceFresh: true) }
                     .buttonStyle(.borderedProminent)
             }
             .padding()
@@ -306,7 +311,7 @@ struct AppView: View {
                     .multilineTextAlignment(.center)
                     .foregroundStyle(.secondary)
                     .padding(.horizontal)
-                Button("Retry") { startTunnel() }
+                Button("Retry") { startTunnel(forceFresh: true) }
                     .buttonStyle(.borderedProminent)
             }
             .padding()
@@ -346,34 +351,55 @@ struct AppView: View {
         }
     }
     
-    private func startTunnel() {
+    private func startTunnel(forceFresh: Bool = false) {
         hasAttemptedStart = true
         isLoadingApps = true
         Task.detached(priority: .userInitiated) {
             do {
-                try await deviceManager.setupTunnel()
-                await deviceManager.runCheckMounted(mountIfNeeded: true)
-                let categories = try? await DeviceManager.shared.listAppCategories()
+                try await deviceManager.setupTunnel(forceFresh: forceFresh)
                 await MainActor.run {
-                    let newApps = (categories?.debuggable ?? []).sorted { lhs, rhs in
-                        let order = lhs.name.localizedCaseInsensitiveCompare(rhs.name)
-                        if order != .orderedSame { return order == .orderedAscending }
-                        return lhs.bundleIdentifier < rhs.bundleIdentifier
+                    // installTunnel already started the persistent DDI check /
+                    // mount. Load apps for the new connection; automatic
+                    // reconnects arrive through .onChange(of: connectionID).
+                    if self.loadedConnectionID != deviceManager.connectionID {
+                        self.loadApps()
                     }
-                    let newAllApps = (categories?.all ?? []).sorted { lhs, rhs in
-                        let order = lhs.name.localizedCaseInsensitiveCompare(rhs.name)
-                        if order != .orderedSame { return order == .orderedAscending }
-                        return lhs.bundleIdentifier < rhs.bundleIdentifier
-                    }
-                    self.apps = newApps
-                    self.allApps = newAllApps
-                    isLoadingApps = false
                 }
             } catch {
                 await MainActor.run {
                     isLoadingApps = false
-                    deviceManager.isMounted = .failure(issue: error.localizedDescription)
                 }
+            }
+        }
+    }
+    
+    private func loadApps() {
+        let connectionID = deviceManager.connectionID
+        appLoadGeneration += 1
+        let generation = appLoadGeneration
+        loadedConnectionID = connectionID
+        guard connectionID != nil else {
+            isLoadingApps = false
+            return
+        }
+        isLoadingApps = true
+        Task.detached(priority: .userInitiated) {
+            let categories = try? await DeviceManager.shared.listAppCategories()
+            await MainActor.run {
+                guard self.appLoadGeneration == generation else { return }
+                let newApps = (categories?.debuggable ?? []).sorted { lhs, rhs in
+                    let order = lhs.name.localizedCaseInsensitiveCompare(rhs.name)
+                    if order != .orderedSame { return order == .orderedAscending }
+                    return lhs.bundleIdentifier < rhs.bundleIdentifier
+                }
+                let newAllApps = (categories?.all ?? []).sorted { lhs, rhs in
+                    let order = lhs.name.localizedCaseInsensitiveCompare(rhs.name)
+                    if order != .orderedSame { return order == .orderedAscending }
+                    return lhs.bundleIdentifier < rhs.bundleIdentifier
+                }
+                self.apps = newApps
+                self.allApps = newAllApps
+                self.isLoadingApps = false
             }
         }
     }
@@ -430,6 +456,7 @@ struct SettingsView: View {
     @AppStorage("alwaysRunScripts") var alwaysRunScripts = false
     @AppStorage("preferLocalDevVPN") var preferLocalDevVPN = false
     @AppStorage("metalHUDEnabled") var metalHUDEnabled = false
+    @AppStorage(KeepAliveMethod.storageKey) private var keepAliveMethodRaw = KeepAliveMethod.silentAudio.rawValue
     @ObservedObject var deviceManager: DeviceManager
     @ObservedObject private var languageManager = LanguageManager.shared
     private var pairingURL: URL { deviceManager.pairingFileURL }
@@ -477,7 +504,7 @@ struct SettingsView: View {
                             
                             Task.detached(priority: .userInitiated) {
                                 do {
-                                    try await deviceManager.setupTunnel()
+                                    try await deviceManager.setupTunnel(forceFresh: true)
                                 } catch {
                                     _ = await Alert.showAlert(title: L10n.string("Failed to start tunnel"), message: error.localizedDescription)
                                 }
@@ -492,7 +519,7 @@ struct SettingsView: View {
                 Button(deviceManager.adapter == nil ? L10n.string("Start Tunnel") : L10n.string("Restart Tunnel")) {
                     Task.detached(priority: .userInitiated) {
                         do {
-                            try await deviceManager.setupTunnel()
+                            try await deviceManager.setupTunnel(forceFresh: true)
                         } catch {
                             _ = await Alert.showAlert(title: L10n.string("Failed to start tunnel"), message: error.localizedDescription)
                         }
@@ -545,6 +572,7 @@ struct SettingsView: View {
                     deviceManager.connectionStatusText,
                     deviceManager.mountStatusText
                 ))
+                Text("DDI files are cached in Documents/DDI and reused across launches. StosDebug selects the personalized or cryptex image for the connected device and mounts it automatically after each tunnel connection.")
             }
             
             Section {
@@ -592,6 +620,40 @@ struct SettingsView: View {
                 Text("Connection")
             } footer: {
                 Text("When off, StosDebug tries a VPN-free direct connection first whenever the pairing file contains a classic lockdown record; this needs Wi-Fi or Personal Hotspot. If direct fails, or the file only has Remote Pairing credentials, it falls back to LocalDevVPN. Restart the tunnel after changing this setting.")
+            }
+            
+            Section {
+                Picker("Background Keep-Alive", selection: Binding(
+                    get: { KeepAliveMethod(rawValue: keepAliveMethodRaw) ?? .silentAudio },
+                    set: { newValue in
+                        KeepAliveMethod.select(newValue)
+                        // If selecting Background Location was refused, select()
+                        // falls back to Silent Audio; show the effective method.
+                        keepAliveMethodRaw = KeepAliveMethod.current.rawValue
+                    }
+                )) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Silent Audio")
+                        Text("Uses silent audio to keep the tunnel running while StosDebug is in the background.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .tag(KeepAliveMethod.silentAudio)
+                    
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Background Location")
+                        Text("Uses low-accuracy location updates to keep the tunnel running while StosDebug is in the background.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .tag(KeepAliveMethod.backgroundLocation)
+                }
+                .pickerStyle(.inline)
+                .labelsHidden()
+            } header: {
+                Text("Background Keep-Alive")
+            } footer: {
+                Text("Keep-alive starts when the tunnel connects and is used only while StosDebug is in the background. Background Location needs Always permission; if it is denied, StosDebug falls back to Silent Audio.")
             }
         }
         .onAppear() {
@@ -749,43 +811,6 @@ struct AppListRow: View {
 
         }
         .shadow(radius: 10)
-    }
-}
-
-class LocationDelegate: NSObject, CLLocationManagerDelegate {
-
-    let locationManager = CLLocationManager()
-
-    func start() {
-        guard ProcessInfo.processInfo.hasTXM else { return }
-        
-        locationManager.delegate = self
-        locationManager.allowsBackgroundLocationUpdates = true
-        locationManager.pausesLocationUpdatesAutomatically = false
-
-        locationManager.requestAlwaysAuthorization()
-    }
-    
-    func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
-        switch manager.authorizationStatus {
-        case .authorizedAlways, .authorizedWhenInUse:
-            locationManager.startUpdatingLocation()
-        case .denied, .restricted:
-            print("Location permission denied")
-        case .notDetermined:
-            print("not determined")
-            break
-        @unknown default:
-            break
-        }
-    }
-
-    func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
-        // intentionally do nothing
-    }
-
-    func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
-        print("Location error: \(error)")
     }
 }
 

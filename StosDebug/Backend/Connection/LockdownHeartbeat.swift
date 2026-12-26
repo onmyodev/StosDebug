@@ -35,6 +35,7 @@ nonisolated final class LockdownHeartbeat: @unchecked Sendable {
     private var answeredCount = 0
     private var ended = false
     private var stopRequested = false
+    private var onEnded: (@Sendable (String) -> Void)?
 
     /// Takes ownership of `client` (created with `heartbeat_new`) and starts
     /// answering on a dedicated thread.
@@ -85,6 +86,15 @@ nonisolated final class LockdownHeartbeat: @unchecked Sendable {
         condition.unlock()
     }
 
+    /// Called on the heartbeat thread if the heartbeat stops unexpectedly
+    /// (not because `stop()` was requested). Used to trigger a tunnel restart
+    /// when the underlying connection dies after a network change.
+    func setOnEnded(_ handler: @escaping @Sendable (String) -> Void) {
+        condition.lock()
+        onEnded = handler
+        condition.unlock()
+    }
+
     private var isStopped: Bool {
         condition.lock()
         defer { condition.unlock() }
@@ -92,12 +102,18 @@ nonisolated final class LockdownHeartbeat: @unchecked Sendable {
     }
 
     private func run() {
+        var endReason = "the heartbeat connection ended unexpectedly"
         defer {
             heartbeat_client_free(client)
             condition.lock()
             ended = true
+            let stopped = stopRequested
+            let handler = onEnded
             condition.broadcast()
             condition.unlock()
+            if !stopped {
+                handler?(endReason)
+            }
         }
 
         // How long to wait for the next Marco: what iOS asked for, plus slack.
@@ -128,6 +144,7 @@ nonisolated final class LockdownHeartbeat: @unchecked Sendable {
                 }
 
                 log("\(label) ended: [\(code)/\(subCode)] \(message)")
+                endReason = "[\(code)/\(subCode)] \(message)"
                 return
             }
 
@@ -141,6 +158,7 @@ nonisolated final class LockdownHeartbeat: @unchecked Sendable {
 
                 if isStopped { return }
                 log("\(label): sending Polo failed: [\(code)/\(subCode)] \(message)")
+                endReason = "sending Polo failed: [\(code)/\(subCode)] \(message)"
                 return
             }
 
